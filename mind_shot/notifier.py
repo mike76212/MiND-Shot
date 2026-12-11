@@ -23,6 +23,7 @@ from .strategies import STRATEGY_BY_ID, Strategy
 from .trading import Trade
 
 log = logging.getLogger("mind_shot.notifier")
+
 _TIMEOUT = 15.0
 _RULE = "━━━━━━━━━━━━━━━━━━━━━━━"
 
@@ -40,161 +41,192 @@ def deliver(payload: Dict[str, Any], fallback_text: str) -> bool:
             "disable_web_page_preview": True,
         }
         return _post_json(url, body)
-    log.debug("no webhook / telegram configured — dry-run alert only")
+    log.debug("dry-run: %s", payload.get("type"))
     return False
 
 
 def _post_json(url: str, body: Dict[str, Any]) -> bool:
-    data = json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data,
-                                 headers={"Content-Type": "application/json"},
-                                 method="POST")
     try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
         with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
-            resp.read()
-        return True
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        log.warning("alert delivery failed: %s", exc)
+            return 200 <= resp.status < 300
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as err:
+        log.warning("delivery failed: %s", err)
         return False
 
 
-def _esc(value: object) -> str:
-    return html.escape(str(value), quote=False)
+def fmt(price: float) -> str:
+    return f"{price:,.2f}" if price >= 1000 else f"{price:,.4f}"
 
 
-def entry_alert(trade: Trade, strategy: Strategy, ml_conf: float, adx: float | None,
-                breakeven: float) -> Tuple[Dict[str, Any], str]:
-    """Build the webhook payload and the HTML entry alert.
+def _esc(s: object) -> str:
+    """Escape data before it lands inside an HTML-parse-mode Telegram message.
 
-    ``ml_conf`` is the calibrated probability this setup wins, ``adx`` the current
-    ADX (None when unavailable) and ``breakeven`` the win rate this trade needs
-    once fees + slippage are included.
+    Only ``<`` ``>`` ``&`` need escaping; leave quotes alone. Prevents free-text
+    like a strategy description ("%K(14) <20 / >80") from being read as a bogus
+    HTML tag. Wrap DATA values only — never the template's own <b>/<i>/<code> tags.
     """
+    return html.escape(str(s), quote=False)
+
+
+def _sizing() -> Tuple[float, float]:
+    """(margin, notional) in USD for the configured account."""
+    margin = config.ACCOUNT_USD * config.ALLOC_PCT / 100.0
+    return margin, margin * config.LEVERAGE
+
+
+def _leg(entry: float, level: float) -> Tuple[float, float, float]:
+    """(price_move_%, usd_on_notional, %_of_account) between entry and a level."""
+    _, notional = _sizing()
+    move_pct = abs(level - entry) / entry * 100.0 if entry else 0.0
+    usd = notional * move_pct / 100.0
+    acct_pct = (usd / config.ACCOUNT_USD * 100.0) if config.ACCOUNT_USD else 0.0
+    return move_pct, usd, acct_pct
+
+
+def entry_alert(trade: Trade, strategy: Strategy, ml_conf: float, adx: float | None = None,
+                breakeven: float | None = None) -> Tuple[Dict[str, Any], str]:
+    """Build the (payload, html_text) pair for a new entry."""
     lev = config.LEVERAGE
-    alloc = config.ACCOUNT_USD * config.ALLOC_PCT
-    margin = alloc / lev
-    notional = margin * lev
-    is_long = trade.side == Side.LONG
+    margin, notional = _sizing()
+    is_long = trade.side == Side.LONG.value
     dot = "🟢" if is_long else "🔴"
     side_word = "做多" if is_long else "做空"
     tf_word = "4小時" if trade.tf == "4h" else trade.tf
 
-    sl_move = abs(trade.entry - trade.sl) / trade.entry * 100
-    tp_move = abs(trade.tp - trade.entry) / trade.entry * 100
-    usd_per_point = notional / trade.entry
-    sl_usd = abs(trade.entry - trade.sl) * usd_per_point
-    tp_usd = abs(trade.tp - trade.entry) * usd_per_point
-    sl_acct = sl_usd / config.ACCOUNT_USD * 100 if config.ACCOUNT_USD else 0.0
-    tp_acct = tp_usd / config.ACCOUNT_USD * 100 if config.ACCOUNT_USD else 0.0
-
+    sl_move, sl_usd, sl_acct = _leg(trade.entry, trade.sl)
     wr = f"🏆 <i>{strategy.backtest_win_rate:.0f}% 回測勝率</i>" if strategy.backtest_win_rate else ""
-    adx_str = (f"   ·   📐 ADX <b>{adx:.0f}</b> （盤整區間 ✓）"
-               if adx is not None and adx < 25 else "")
-    edge_ok = trade.expectancy_pct > 0
-    ev_str = (f"🧮 勝率預估 <b>{ml_conf * 100:.0f}%</b> vs <b>{breakeven * 100:.0f}%</b> 損益平衡 breakeven"
-              f"   ·   {'有優勢 ✓' if edge_ok else '優勢偏弱 ⚠ — 可考慮跳過'}")
-    anchor = "VWAP" if strategy.mean_price_key == "vwap" else "均值"
-    tgt = (trade.tp if trade.exit_mode == "exit_at_mean"
-           else f"{anchor} {trade.tp:.0f}")
+    adx_str = f"   ·   📐 ADX <b>{adx:.0f}</b> （盤整區間 ✓）" if adx is not None else ""
+
+    # Advisory expected-value read: calibrated win odds vs the R:R breakeven.
+    # Informational only — it never blocks a signal.
+    ev_str = ""
+    if breakeven is not None:
+        edge_ok = ml_conf > breakeven
+        ev_str = (f"🧮 勝率預估 <b>{ml_conf * 100:.0f}%</b> vs <b>{breakeven * 100:.0f}%</b> 損益平衡 breakeven"
+                  f"   ·   {'有優勢 ✓' if edge_ok else '優勢偏弱 ⚠ — 可考慮跳過'}")
     lines = [
         f"{dot} <b>{side_word}</b>   ·   <code>{_esc(trade.asset)}/USD</code>   ·   <b>{tf_word}</b>   ·   ⚡<code>{lev}×</code>",
-        f"📌 <b>{_esc(strategy.name)}</b>   ·   {wr}",
-        ev_str,
-        f"🧠 ML信心 <b>{ml_conf * 100:.0f}%</b>{adx_str}",
         _RULE,
+        f"🧩 <b>{_esc(strategy.name)}</b>   {wr}".rstrip(),
+        f"🧠 ML信心 <b>{ml_conf * 100:.0f}%</b>{adx_str}",
+    ] + ([ev_str] if ev_str else []) + [
+        "",
         f"📍 <b>入場價</b>    <code>{fmt(trade.entry)}</code>",
         f"🛡 <b>停損</b>     <code>{fmt(trade.sl)}</code>   <b>−{sl_move:.2f}%</b>   ·   −${sl_usd:.2f}",
-        f"🎯 <b>停利</b>   <code>{fmt(trade.tp)}</code>   <b>+{tp_move:.2f}%</b>   ·   +${tp_usd:.2f}",
-        f"💰 <b>倉位</b>   ${margin:.0f} 保證金 → ${notional:.0f} 名義價值  ({config.ALLOC_PCT:.0f}% · {lev}×)",
-        f"📊 <b>若命中</b>   🎯 +${tp_usd:.2f} (+{tp_acct:.1f}%)    🛡 −${sl_usd:.2f} (−{sl_acct:.1f}%)",
-        _RULE,
     ]
-    if trade.exit_mode == "exit_at_mean":
-        lines.append(f"🎯 <b>出場</b> 回到 {anchor} ≈ <code>{tgt}</code>  <i>（動態）</i>")
+    if trade.tp is not None:
+        tp_move, tp_usd, tp_acct = _leg(trade.entry, trade.tp)
+        lines.append(f"🎯 <b>停利</b>   <code>{fmt(trade.tp)}</code>   <b>+{tp_move:.2f}%</b>   ·   +${tp_usd:.2f}")
+        lines += [
+            _RULE,
+            f"💰 <b>倉位</b>   ${margin:.0f} 保證金 → ${notional:.0f} 名義價值  ({config.ALLOC_PCT:.0f}% · {lev}×)",
+            f"📊 <b>若命中</b>   🎯 +${tp_usd:.2f} (+{tp_acct:.1f}%)    🛡 −${sl_usd:.2f} (−{sl_acct:.1f}%)",
+        ]
     else:
-        lines.append(f"🚪 <b>出場</b> {anchor} ≈ <code>{tgt}</code>  <i>（動態）</i>")
-    lines.append(
-        f"📊 <b>風險</b> 🛡 −${sl_usd:.2f} (−{sl_acct:.1f}%) 若觸及停損 · 在 {anchor} 獲利了結")
-    lines.append(_RULE)
-    lines.append("⚠️ <i>僅供學習參考，非投資建議，請自行控管風險。</i>")
+        anchor = "VWAP" if strategy.mean_price_key == "vwap" else "均值"
+        tgt = fmt(trade.target) if trade.target else "—"
+        lines.append(f"🎯 <b>出場</b>     回到 {anchor} ≈ <code>{tgt}</code>  <i>（動態）</i>")
+        lines += [
+            _RULE,
+            f"💰 <b>倉位</b>   ${margin:.0f} 保證金 → ${notional:.0f} 名義價值  ({config.ALLOC_PCT:.0f}% · {lev}×)",
+            f"📊 <b>風險</b>   🛡 −${sl_usd:.2f} (−{sl_acct:.1f}%) 若觸及停損  ·  在 {anchor} 獲利了結",
+        ]
+    lines += [
+        "",
+        f"💡 <i>{_esc(strategy.description)}</i>",
+        "⚠️ <i>僅供學習參考，非投資建議，請自行控管風險。</i>",
+    ]
     text = "\n".join(lines)
     payload = {
-        "text": text,
+        "type": "entry",
+        "side": trade.side.upper(),
         "asset": trade.asset,
-        "side": trade.side.value,
         "tf": trade.tf,
-        "entry": trade.entry,
-        "stop": trade.sl,
-        "target": trade.tp,
-        "leverage": lev,
-        "margin_usd": round(margin, 2),
-        "notional_usd": round(notional, 2),
-        "tp_usd": round(tp_usd, 2),
-        "sl_usd": round(sl_usd, 2),
-        "win_probability": round(ml_conf, 4),
-        "breakeven_win_rate": round(breakeven, 4),
         "strategy": strategy.id,
         "strategy_name": strategy.name,
+        "preset": strategy.name,        # back-compat alias for v1 webhook mappings
+        "ml_conf": round(ml_conf * 100, 1),
+        "breakeven": round(breakeven * 100, 1) if breakeven is not None else None,
+        "ev_ok": (ml_conf > breakeven) if breakeven is not None else None,
+        "leverage": lev,
+        "entry": trade.entry,
+        "sl": trade.sl,
+        "tp": trade.tp,
+        "tp1": trade.tp,                # back-compat: single TP exposed as tp1
+        "tp2": None, "tp3": None, "tp4": None,
+        "target": trade.target,
+        "risk_usd": round(sl_usd, 2),
+        "margin_usd": round(margin, 2),
+        "notional_usd": round(notional, 2),
+        "adx": round(adx, 1) if adx is not None else None,
+        "text": text,
     }
     return payload, text
 
 
-def fmt(value: float) -> str:
-    """Format a price with enough decimals for BTC / ETH / SOL."""
-    if value >= 10_000:
-        return f"{value:,.0f}"
-    if value >= 1_000:
-        return f"{value:,.2f}"
-    return f"{value:,.4f}"
-
-
 def event_alert(event: Dict[str, Any], trade: Trade, strategy: Strategy) -> Tuple[Dict[str, Any], str]:
-    """Render a stop / take-profit / exit-at-mean event alert."""
-    kind = event["kind"]                    # sl | tp | exit
-    exit_price = event["exit_price"]
-    pnl = event["pnl_usd"]
-    emoji = {"sl": "🛑", "tp": "✅", "exit": "🚪"}.get(kind, "ℹ️")
-    label = {"sl": "停損觸發", "tp": "停利觸發", "exit": "出場・回到均值"}.get(kind, kind.upper())
-    is_long = trade.side == Side.LONG
+    """Build the (payload, html_text) pair for a TP / SL / exit event."""
     lev = config.LEVERAGE
-    move = (exit_price - trade.entry) / trade.entry * (1 if is_long else -1)
-    acct = move * lev * config.ALLOC_PCT * 100
+    _, notional = _sizing()
+    kind = event["type"]
+    price = event["price"]
+    sign = 1 if trade.side == Side.LONG.value else -1
+    move = (price - trade.entry) / trade.entry * 100 * sign        # signed price move
+    usd = notional * move / 100.0
+    acct = (usd / config.ACCOUNT_USD * 100.0) if config.ACCOUNT_USD else 0.0
     margin_pct = move * lev                                         # % on the margin at lev
     tf_word = "4小時" if trade.tf == "4h" else trade.tf
-    money = f"+${pnl:.2f}" if pnl >= 0 else f"−${abs(pnl):.2f}"
+    emoji = "🛡" if kind == "sl" else ("🎯" if kind == "tp" else "✅")
+    label = {"sl": "停損觸發", "tp": "停利觸發", "exit": "出場・回到均值"}.get(kind, kind.upper())
+    money = f"{'+' if usd >= 0 else '−'}${abs(usd):.2f}"
     text = (
         f"{emoji} <b>{label}</b>   ·   <code>{_esc(trade.asset)}/USD</code>  <b>{tf_word}</b>\n"
+        f"{_RULE}\n"
+        f"🧩 <i>{_esc(strategy.name)}</i>\n"
         f"💰 <b>{money}</b>   ({acct:+.1f}% 帳戶  ·  {margin_pct:+.0f}% 保證金報酬 @{lev}×)\n"
-        f"Exit {exit_price:.2f}  ·  Entry {trade.entry:.2f}\n"
+        f"📍 @ <code>{fmt(price)}</code>"
     )
     payload = {
-        "text": text,
+        "type": "event",
         "event": kind,
         "asset": trade.asset,
-        "side": trade.side.value,
         "tf": trade.tf,
-        "entry": trade.entry,
-        "exit": exit_price,
-        "pnl_usd": round(pnl, 2),
-        "pnl_pct_acct": round(acct, 2),
         "strategy": strategy.id,
+        "side": trade.side.upper(),     # back-compat aliases
+        "entry": trade.entry,
+        "leverage": lev,
+        "price": price,
+        "pnl_usd": round(usd, 2),
+        "pct": round(move, 2),
+        "pct_leveraged": round(margin_pct, 2),
+        "text": text,
     }
     return payload, text
 
 
 def sample_alert() -> Tuple[Dict[str, Any], str]:
-    """An example alert — used by ``--test-alert`` and by the docs."""
-    fake = Trade(
-        asset="BTC", side=Side.LONG, tf="4h",
-        entry=95_000.0, sl=93_500.0, tp=97_250.0,
-        r_multiple=1.5, expectancy_pct=0.9,
+    """A realistic, clearly-labelled SAMPLE entry — shows exactly what a real
+    signal looks like and doubles as a delivery test."""
+    strat = STRATEGY_BY_ID["vwap_bracket_eth"]
+    entry, atr = 1800.0, 31.0
+    trade = Trade(
+        strategy_id=strat.id, asset=strat.asset, tf=strat.timeframe, side="long",
+        entry=entry, init_sl=entry - 1.5 * atr, sl=entry - 1.5 * atr, tp=entry + 0.75 * atr,
+        exit_style="bracket", opened_bar=0, last_bar=0, ml_snap={},
     )
-    strategy = STRATEGY_BY_ID["vwap-rev-bracket"]
-    payload, text = entry_alert(fake, strategy, ml_conf=0.74, adx=18.0, breakeven=0.52)
+    _, text = entry_alert(trade, strat, 0.58, adx=18.0)
     banner = (
         "🧪 <b>測試訊息</b> — 這就是正式訊號的樣子。\n"
         "不是真實交易。正式訊號只會在 4 小時 K 線收盤、ADX&lt;25 時發出。\n"
         f"{_RULE}\n"
     )
-    payload["text"] = banner + text
-    return payload, banner + text
+    text = banner + text
+    return {"type": "test", "text": text}, text
+
+
+__all__ = ["deliver", "fmt", "entry_alert", "event_alert", "sample_alert"]
