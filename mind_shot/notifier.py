@@ -109,6 +109,7 @@ def entry_alert(trade: Trade, strategy: Strategy, ml_conf: float, adx: float | N
         edge_ok = ml_conf > breakeven
         ev_str = (f"🧮 勝率預估 <b>{ml_conf * 100:.0f}%</b> vs <b>{breakeven * 100:.0f}%</b> 損益平衡 breakeven"
                   f"   ·   {'有優勢 ✓' if edge_ok else '優勢偏弱 ⚠ — 可考慮跳過'}")
+
     lines = [
         f"{dot} <b>{side_word}</b>   ·   <code>{_esc(trade.asset)}/USD</code>   ·   <b>{tf_word}</b>   ·   ⚡<code>{lev}×</code>",
         _RULE,
@@ -119,6 +120,7 @@ def entry_alert(trade: Trade, strategy: Strategy, ml_conf: float, adx: float | N
         f"📍 <b>入場價</b>    <code>{fmt(trade.entry)}</code>",
         f"🛡 <b>停損</b>     <code>{fmt(trade.sl)}</code>   <b>−{sl_move:.2f}%</b>   ·   −${sl_usd:.2f}",
     ]
+
     if trade.tp is not None:
         tp_move, tp_usd, tp_acct = _leg(trade.entry, trade.tp)
         lines.append(f"🎯 <b>停利</b>   <code>{fmt(trade.tp)}</code>   <b>+{tp_move:.2f}%</b>   ·   +${tp_usd:.2f}")
@@ -136,12 +138,14 @@ def entry_alert(trade: Trade, strategy: Strategy, ml_conf: float, adx: float | N
             f"💰 <b>倉位</b>   ${margin:.0f} 保證金 → ${notional:.0f} 名義價值  ({config.ALLOC_PCT:.0f}% · {lev}×)",
             f"📊 <b>風險</b>   🛡 −${sl_usd:.2f} (−{sl_acct:.1f}%) 若觸及停損  ·  在 {anchor} 獲利了結",
         ]
+
     lines += [
         "",
         f"💡 <i>{_esc(strategy.description)}</i>",
         "⚠️ <i>僅供學習參考，非投資建議，請自行控管風險。</i>",
     ]
     text = "\n".join(lines)
+
     payload = {
         "type": "entry",
         "side": trade.side.upper(),
@@ -181,9 +185,11 @@ def event_alert(event: Dict[str, Any], trade: Trade, strategy: Strategy) -> Tupl
     acct = (usd / config.ACCOUNT_USD * 100.0) if config.ACCOUNT_USD else 0.0
     margin_pct = move * lev                                         # % on the margin at lev
     tf_word = "4小時" if trade.tf == "4h" else trade.tf
+
     emoji = "🛡" if kind == "sl" else ("🎯" if kind == "tp" else "✅")
     label = {"sl": "停損觸發", "tp": "停利觸發", "exit": "出場・回到均值"}.get(kind, kind.upper())
     money = f"{'+' if usd >= 0 else '−'}${abs(usd):.2f}"
+
     text = (
         f"{emoji} <b>{label}</b>   ·   <code>{_esc(trade.asset)}/USD</code>  <b>{tf_word}</b>\n"
         f"{_RULE}\n"
