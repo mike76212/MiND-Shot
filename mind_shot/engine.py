@@ -30,7 +30,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import config, context, intelligence, market, ml, notifier, whale
+from . import config, context, demo, intelligence, market, ml, notifier, whale
 from .market import TF_MIN
 from .models import C, T
 from .state import (
@@ -142,6 +142,7 @@ def _advance_open_trade(
     for ev in events:
         res["events"].append(ev)
         payload, text = notifier.event_alert(ev, trade, strategy)
+        text += demo.handle_event(ev, trade)
         notifier.deliver(payload, text)
     if closed and info:
         ml.update(st["ml"], trade.ml_snap, info["won"], info["gross_profit"], info["gross_loss"],
@@ -203,6 +204,7 @@ def _maybe_enter(
                                 "ev_ok": (ml_conf > breakeven) if breakeven else None}
             payload, text = notifier.entry_alert(trade, strategy, ml_conf,
                                                  adx=series["adx"][confirm_idx], breakeven=breakeven)
+            text += demo.place_entry(trade)
             notifier.deliver(payload, text)
             log.info("[%s] NEW %s @ %s  ml=%.1f%%", strategy.id, trade.side.upper(),
                      notifier.fmt(trade.entry), ml_conf * 100)
