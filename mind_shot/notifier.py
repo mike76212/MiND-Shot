@@ -110,7 +110,17 @@ def entry_alert(trade: Trade, strategy: Strategy, ml_conf: float, adx: float | N
         ev_str = (f"🧮 勝率預估 <b>{ml_conf * 100:.0f}%</b> vs <b>{breakeven * 100:.0f}%</b> 損益平衡 breakeven"
                   f"   ·   {'有優勢 ✓' if edge_ok else '優勢偏弱 ⚠ — 可考慮跳過'}")
 
+    if trade.tp is not None:
+        plain = (f"📝 <b>一句話</b>：{side_word} {_esc(trade.asset)}，{fmt(trade.entry)} 進場，"
+                 f"{fmt(trade.tp)} 停利，{fmt(trade.sl)} 停損。")
+    else:
+        _anchor = "VWAP" if strategy.mean_price_key == "vwap" else "均值"
+        _tgt = fmt(trade.target) if trade.target else "—"
+        plain = (f"📝 <b>一句話</b>：{side_word} {_esc(trade.asset)}，{fmt(trade.entry)} 進場，"
+                 f"回到{_anchor}約 {_tgt} 出場，{fmt(trade.sl)} 停損。")
+
     lines = [
+        plain,
         f"{dot} <b>{side_word}</b>   ·   <code>{_esc(trade.asset)}/USD</code>   ·   <b>{tf_word}</b>   ·   ⚡<code>{lev}×</code>",
         _RULE,
         f"🧩 <b>{_esc(strategy.name)}</b>   {wr}".rstrip(),
@@ -190,7 +200,12 @@ def event_alert(event: Dict[str, Any], trade: Trade, strategy: Strategy) -> Tupl
     label = {"sl": "停損觸發", "tp": "停利觸發", "exit": "出場・回到均值"}.get(kind, kind.upper())
     money = f"{'+' if usd >= 0 else '−'}${abs(usd):.2f}"
 
+    _result = "賺" if usd >= 0 else "賠"
+    _plain_kind = {"sl": "停損了", "tp": "停利了", "exit": "出場了"}.get(kind, "結束了")
+    plain = (f"📝 <b>一句話</b>：{_esc(trade.asset)} 這筆{_plain_kind}，出場價 {fmt(price)}，"
+             f"模擬{_result} ${abs(usd):.2f}。")
     text = (
+        f"{plain}\n"
         f"{emoji} <b>{label}</b>   ·   <code>{_esc(trade.asset)}/USD</code>  <b>{tf_word}</b>\n"
         f"{_RULE}\n"
         f"🧩 <i>{_esc(strategy.name)}</i>\n"
