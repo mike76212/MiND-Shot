@@ -37,6 +37,10 @@ WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 TG_TOKEN = os.environ.get("TG_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
 
+# ── Binance Demo (testnet, fake money) ─────────────────────────────────────
+BINANCE_DEMO_API_KEY = os.environ.get("BINANCE_DEMO_API_KEY", "").strip()
+BINANCE_DEMO_API_SECRET = os.environ.get("BINANCE_DEMO_API_SECRET", "").strip()
+
 # ── Display / account ───────────────────────────────────────────────────────
 LEVERAGE = _env_int("LEVERAGE", 10)
 ACCOUNT_USD = _env_float("ACCOUNT_USD", 100.0)
