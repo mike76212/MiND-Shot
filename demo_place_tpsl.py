@@ -135,9 +135,10 @@ def main() -> int:
         return 1
 
     # 2) Read-only: no existing open or algo TP/SL orders may exist.
+    #    Note: the algo endpoint is openAlgoOrders (algoOpenOrders 404s).
     for path, label in (
         ("/fapi/v1/openOrders", "openOrders"),
-        ("/fapi/v1/algoOpenOrders", "algoOpenOrders"),
+        ("/fapi/v1/openAlgoOrders", "openAlgoOrders"),
     ):
         status, data = signed_request("GET", path, {"symbol": SYMBOL})
         if is_error(status, data):
@@ -177,7 +178,7 @@ def main() -> int:
     # 4) Read-only verification of final TP/SL state and position.
     found = {}
     for path, label in (
-        ("/fapi/v1/algoOpenOrders", "verify algoOpenOrders"),
+        ("/fapi/v1/openAlgoOrders", "verify openAlgoOrders"),
         ("/fapi/v1/openOrders", "verify openOrders"),
     ):
         status, data = signed_request("GET", path, {"symbol": SYMBOL})
