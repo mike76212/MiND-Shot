@@ -4,13 +4,13 @@ name: MiND-Shot Engine
 # Loop mode: each run polls every 15 minutes for 20 iterations (~5 hours),
 # so checks keep happening even though GitHub throttles scheduled cron
 # (a 1-minute cron was observed firing only about every 14 hours).
-# The 4-hourly cron below is just a restart mechanism: it queues a fresh
+# The hourly cron below is just a restart mechanism: it queues a fresh
 # loop behind any loop still running (see concurrency), and starts one
 # promptly if the previous loop has already finished.
 # ─────────────────────────────────────────────────────────────────────────
 on:
   schedule:
-    - cron: '7 */4 * * *'   # restart trigger every 4 hours at minute 7
+    - cron: '7 * * * *'   # restart trigger every hour at minute 7
   workflow_dispatch:
     inputs:
       test_alert:
