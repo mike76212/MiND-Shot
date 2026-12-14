@@ -1,16 +1,16 @@
 name: MiND-Shot Engine
 
-# ── SCHEDULE ──────────────────────────────────────────────────────────────────
-# Fires every minute. Note: GitHub Actions throttles scheduled workflows under
-# load — a 1-minute cron commonly runs every ~5 min and can stretch further at
-# peak; this is a GitHub limitation, not a config error. Each run does a single
-# fast poll, and the commit step skips when state is unchanged, so minutes with
-# no new 4h candle and no open-trade change cost almost nothing.
-# ──────────────────────────────────────────────────────────────────────────────
-
+# ── SCHEDULE ─────────────────────────────────────────────────────────────
+# Loop mode: each run polls every 15 minutes for 20 iterations (~5 hours),
+# so checks keep happening even though GitHub throttles scheduled cron
+# (a 1-minute cron was observed firing only about every 14 hours).
+# The 4-hourly cron below is just a restart mechanism: it queues a fresh
+# loop behind any loop still running (see concurrency), and starts one
+# promptly if the previous loop has already finished.
+# ─────────────────────────────────────────────────────────────────────────
 on:
   schedule:
-    - cron: '* * * * *'          # every minute (subject to GitHub throttling)
+    - cron: '7 */4 * * *'   # restart trigger every 4 hours at minute 7
   workflow_dispatch:
     inputs:
       test_alert:
@@ -33,8 +33,9 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    # One poll + checkout + commit/push (with retry headroom). 5 min is ample.
-    timeout-minutes: 5
+    # Loop mode: 20 iterations x 15 min = ~5 h, plus checkout/commit headroom.
+    # 350 min stays under the 6 h hosted-runner job limit.
+    timeout-minutes: 350
 
     steps:
       - name: Checkout repo (with state)
@@ -50,27 +51,55 @@ jobs:
       - name: Run MiND-Shot Engine
         env:
           # ── Delivery — set ONE in repo Settings → Secrets → Actions ──
-          WEBHOOK_URL:       ${{ secrets.WEBHOOK_URL }}         # Make.com / n8n / Pipedream
-          TG_TOKEN:          ${{ secrets.TG_TOKEN }}            # OR Telegram bot token
-          TG_CHAT_ID:        ${{ secrets.TG_CHAT_ID }}          # OR Telegram chat id
-          BINANCE_DEMO_API_KEY:    ${{ secrets.BINANCE_DEMO_API_KEY }}
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}          # Make.com / n8n / Pipedream
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}                # OR Telegram bot token
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}            # OR Telegram chat id
+          BINANCE_DEMO_API_KEY: ${{ secrets.BINANCE_DEMO_API_KEY }}
           BINANCE_DEMO_API_SECRET: ${{ secrets.BINANCE_DEMO_API_SECRET }}
-          LEVERAGE:          ${{ vars.LEVERAGE || '10' }}       # Repo variable (not secret)
-          ACCOUNT_USD:       ${{ vars.ACCOUNT_USD || '100' }}   # wallet size for sizing display
-          ALLOC_PCT:         ${{ vars.ALLOC_PCT || '15' }}      # % of wallet per trade
-          # Cron fires every minute, so a single poll per run is enough.
-          POLLS_PER_RUN:     '1'
+          LEVERAGE: ${{ vars.LEVERAGE || '10' }}            # Repo variable (not secret)
+          ACCOUNT_USD: ${{ vars.ACCOUNT_USD || '100' }}    # wallet size for sizing display
+          ALLOC_PCT: ${{ vars.ALLOC_PCT || '15' }}         # % of wallet per trade
+          # The bash loop below polls every 15 minutes; one engine poll per
+          # iteration is plenty (the engine skips fast when no new 4h candle
+          # has closed).
+          POLLS_PER_RUN: '1'
           POLL_INTERVAL_SEC: '60'
           # Electron JSON output — disabled on GitHub Actions (stdout not read there)
-          OUTPUT_JSON:       '0'
+          OUTPUT_JSON: '0'
           # Manual "Run workflow" with test_alert=true sends one delivery-test alert.
-          TEST_ALERT:        ${{ inputs.test_alert && '1' || '0' }}
-        run: python mind_shot_engine.py
+          TEST_ALERT: ${{ inputs.test_alert && '1' || '0' }}
+        run: |
+          # Loop mode: poll every 15 minutes, 20 iterations (~5 hours),
+          # then exit successfully so the next trigger starts a fresh loop.
+          # A manual test_alert run (TEST_ALERT=1) executes only once so
+          # manual tests finish fast.
+          if [ "$TEST_ALERT" = "1" ]; then
+            iterations=1
+          else
+            iterations=20
+          fi
+          echo "MiND-Shot loop starting: $iterations iteration(s), 900s between polls."
+          for i in $(seq 1 "$iterations"); do
+            echo "=== Iteration $i/$iterations at $(date -u '+%Y-%m-%dT%H:%M:%SZ') (UTC) ==="
+            status=0
+            python mind_shot_engine.py || status=$?
+            if [ "$status" -ne 0 ]; then
+              echo "::warning::Iteration $i failed with exit code $status; continuing loop."
+            else
+              echo "Iteration $i completed successfully."
+            fi
+            if [ "$i" -lt "$iterations" ]; then
+              echo "Sleeping 900 seconds before next iteration..."
+              sleep 900
+            fi
+          done
+          echo "MiND-Shot loop finished all $iterations iteration(s)."
+          exit 0
 
       - name: Commit updated state (race-safe)
         run: |
           set -e
-          git config user.name  "github-actions[bot]"
+          git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add state/state.json || true
           if git diff --cached --quiet; then
@@ -100,4 +129,4 @@ jobs:
             sleep $((attempt * 2))
           done
           echo "❌ Could not push after 5 attempts — state will retry next run"
-          exit 0   # Never fail the workflow over a push race
+          exit 0 # Never fail the workflow over a push race
