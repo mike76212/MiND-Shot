@@ -1,0 +1,37 @@
+name: Binance Demo Place ETHUSDT TP/SL (one-off)
+
+# One-off manual workflow: places missing TP/SL algo orders for the
+# existing ETHUSDT long on Binance Futures testnet/demo only.
+# Guarded: manual dispatch only, and the job runs only when the
+# confirm input matches exactly. The script re-verifies the position
+# and absence of existing orders before placing anything.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type PLACE_ETHUSDT_TPSL to place TP 1470.71 / SL 1394.59 on testnet"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-place-tpsl
+  cancel-in-progress: false
+
+jobs:
+  place-tpsl:
+    if: inputs.confirm == 'PLACE_ETHUSDT_TPSL'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Place TP/SL on Binance Futures testnet (demo only)
+        env:
+          BINANCE_DEMO_API_KEY: ${{ secrets.BINANCE_DEMO_API_KEY }}
+          BINANCE_DEMO_API_SECRET: ${{ secrets.BINANCE_DEMO_API_SECRET }}
+        run: python demo_place_tpsl.py
