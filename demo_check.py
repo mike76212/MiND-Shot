@@ -22,7 +22,6 @@ for host in ["https://demo-fapi.binance.com", "https://testnet.binancefuture.com
 else:
     raise SystemExit(1)
 
-
 # Read-only position check (testnet only; no orders placed/cancelled).
 TESTNET_HOST = "https://testnet.binancefuture.com"
 
@@ -38,7 +37,7 @@ def signed_get(path, params=""):
 
 
 def print_position(p):
-    print("POSITION", p.get("symbol"), "positionAmt", p.get("positionAmt"), "entryPrice", p.get("entryPrice"), "markPrice", p.get("markPrice"), "unrealizedProfit", p.get("unrealizedProfit"))
+    print("POSITION", p.get("symbol"), "positionAmt", p.get("positionAmt"), "entryPrice", p.get("entryPrice"), "markPrice", p.get("markPrice"), "unrealizedProfit", p.get("unRealizedProfit", p.get("unrealizedProfit")))
 
 
 try:
@@ -62,13 +61,15 @@ except Exception as e:
 try:
     try:
         algo = signed_get("/fapi/v1/algoOpenOrders")
-    except urllib.error.HTTPError:
-        algo = signed_get("/fapi/v1/algoOpenOrders", "symbol=ETHUSDT")
+    except urllib.error.HTTPError as e:
+        print("FAIL algoOpenOrders primary", e.code, e.read().decode()[:300])
+        algo = signed_get("/fapi/v1/allAlgoOrders", "symbol=ETHUSDT&limit=20")
+        print("algo fallback path: /fapi/v1/allAlgoOrders symbol=ETHUSDT limit=20")
     rows = algo if isinstance(algo, list) else algo.get("orders", []) if isinstance(algo, dict) else []
     print("algoOpenOrders host:", TESTNET_HOST)
-    print("open algo orders:", len(rows))
+    print("algo orders returned:", len(rows))
     for o in rows:
-        print("ALGO", {k: o.get(k) for k in ("symbol", "side", "type", "orderType", "algoType", "quantity", "origQty", "price", "triggerPrice", "stopPrice", "algoId", "orderId", "algoStatus", "status", "closePosition", "reduceOnly") if k in o})
+        print("ALGO", {k: o.get(k) for k in ("symbol", "side", "type", "orderType", "algoType", "quantity", "origQty", "price", "triggerPrice", "stopPrice", "algoId", "orderId", "algoStatus", "status", "closePosition", "reduceOnly", "createTime", "updateTime") if k in o})
     if not isinstance(algo, list):
         print("algoOpenOrders raw:", str(algo)[:500])
 except urllib.error.HTTPError as e:
