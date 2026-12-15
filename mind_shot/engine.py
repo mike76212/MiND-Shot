@@ -135,7 +135,7 @@ def _open_trades(state, exclude_id=None):
             continue
         trade = entry.get("active_trade")
         if trade is not None:
-            trades.append(trade)
+            trades.append(Trade.from_dict(trade) if isinstance(trade, dict) else trade)
     return trades
 
 
