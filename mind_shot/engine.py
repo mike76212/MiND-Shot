@@ -128,10 +128,10 @@ def _base_result(strategy: Strategy, candles: List) -> Dict[str, Any]:
     }
 
 
-def _open_trades(gs, exclude_id=None):
+def _open_trades(state, exclude_id=None):
     trades = []
-    for strategy_id, entry in (gs or {}).items():
-        if strategy_id == exclude_id or not isinstance(entry, dict):
+    for strategy_id, entry in (state or {}).items():
+        if strategy_id in (exclude_id, GLOBAL_KEY) or not isinstance(entry, dict):
             continue
         trade = entry.get("active_trade")
         if trade is not None:
@@ -139,7 +139,7 @@ def _open_trades(gs, exclude_id=None):
     return trades
 
 
-def _advance_open_trade(
+def _advance_open_trade(state,
     strategy: Strategy,
     st: Dict[str, Any],
     candles: List,
@@ -153,7 +153,7 @@ def _advance_open_trade(
     for ev in events:
         res["events"].append(ev)
         payload, text = notifier.event_alert(ev, trade, strategy)
-        text += demo.handle_event(ev, trade, open_trades=_open_trades(gs, exclude_id=trade.strategy_id))
+        text += demo.handle_event(ev, trade, open_trades=_open_trades(state, exclude_id=trade.strategy_id))
         notifier.deliver(payload, text)
     if closed and info:
         ml.update(st["ml"], trade.ml_snap, info["won"], info["gross_profit"], info["gross_loss"],
@@ -215,7 +215,7 @@ def _maybe_enter(
                                 "ev_ok": (ml_conf > breakeven) if breakeven else None}
             payload, text = notifier.entry_alert(trade, strategy, ml_conf,
                                                  adx=series["adx"][confirm_idx], breakeven=breakeven)
-            text += demo.place_entry(trade, open_trades=_open_trades(gs))
+            text += demo.place_entry(trade, open_trades=_open_trades(state))
             notifier.deliver(payload, text)
             log.info("[%s] NEW %s @ %s  ml=%.1f%%", strategy.id, trade.side.upper(),
                      notifier.fmt(trade.entry), ml_conf * 100)
@@ -240,7 +240,7 @@ def process_strategy(
         res["distance_to_signal"] = intelligence.distance_to_signal(strategy, series, confirm_idx)
 
     if st["active_trade"]:
-        _advance_open_trade(strategy, st, candles, series, gs, res)
+        _advance_open_trade(state, strategy, st, candles, series, gs, res)
 
     fresh_bar = confirm_idx >= WARMUP_BARS and candles[confirm_idx][T] > st["last_signal_bar"]
     if st["active_trade"] is None and fresh_bar:
