@@ -99,8 +99,8 @@ def entry_alert(trade: Trade, strategy: Strategy, ml_conf: float, adx: float | N
     tf_word = "4小時" if trade.tf == "4h" else trade.tf
 
     sl_move, sl_usd, sl_acct = _leg(trade.entry, trade.sl)
-    wr = f"🏆 <i>{strategy.backtest_win_rate:.0f}% 回測勝率</i>" if strategy.backtest_win_rate else ""
-    adx_str = f"   ·   📐 ADX <b>{adx:.0f}</b> （盤整區間 ✓）" if adx is not None else ""
+    wr = f"🏆 <i>{strategy.backtest_win_rate:.0f}% 回測勝率</i>" if strategy.backtest_win_rate else "🏆 <i>未回測（新策略，成績分開累積）</i>"
+    adx_str = f"   ·   📐 ADX <b>{adx:.0f}</b> （{'趨勢確認 ✓' if strategy.is_trend else '盤整區間 ✓'}）" if adx is not None else ""
 
     # Advisory expected-value read: calibrated win odds vs the R:R breakeven.
     # Informational only — it never blocks a signal.
@@ -111,12 +111,12 @@ def entry_alert(trade: Trade, strategy: Strategy, ml_conf: float, adx: float | N
                   f"   ·   {'有優勢 ✓' if edge_ok else '優勢偏弱 ⚠ — 可考慮跳過'}")
 
     if trade.tp is not None:
-        plain = (f"📝 <b>一句話</b>：{side_word} {_esc(trade.asset)}，{fmt(trade.entry)} 進場，"
-                 f"{fmt(trade.tp)} 停利，{fmt(trade.sl)} 停損。")
+        plain = (f"📝 <b>一句話</b>：{'趨勢單' if strategy.is_trend else '均值回歸單'}{side_word} {_esc(trade.asset)}，{fmt(trade.entry)} 進場，"
+                 f"{'跌破10根通道低點約 ' + fmt(trade.target) + ' 移動停利，' if strategy.kind == 'trend_donchian' and is_long and trade.target else '突破10根通道高點約 ' + fmt(trade.target) + ' 移動停利，' if strategy.kind == 'trend_donchian' and trade.target else ''}{fmt(trade.tp)} {'遠端停利（封頂）' if strategy.kind == 'trend_donchian' else '停利'}，{fmt(trade.sl)} 停損。")
     else:
         _anchor = "VWAP" if strategy.mean_price_key == "vwap" else "均值"
         _tgt = fmt(trade.target) if trade.target else "—"
-        plain = (f"📝 <b>一句話</b>：{side_word} {_esc(trade.asset)}，{fmt(trade.entry)} 進場，"
+        plain = (f"📝 <b>一句話</b>：{'趨勢單' if strategy.is_trend else '均值回歸單'}{side_word} {_esc(trade.asset)}，{fmt(trade.entry)} 進場，"
                  f"回到{_anchor}約 {_tgt} 出場，{fmt(trade.sl)} 停損。")
 
     lines = [
@@ -133,7 +133,7 @@ def entry_alert(trade: Trade, strategy: Strategy, ml_conf: float, adx: float | N
 
     if trade.tp is not None:
         tp_move, tp_usd, tp_acct = _leg(trade.entry, trade.tp)
-        lines.append(f"🎯 <b>停利</b>   <code>{fmt(trade.tp)}</code>   <b>+{tp_move:.2f}%</b>   ·   +${tp_usd:.2f}")
+        lines.append(f"🎯 <b>{'移動停利（10根通道）約 ' + fmt(trade.target) + ' · 遠端停利（封頂）' if strategy.kind == 'trend_donchian' and trade.target else '停利'}</b>   <code>{fmt(trade.tp)}</code>   <b>+{tp_move:.2f}%</b>   ·   +${tp_usd:.2f}")
         lines += [
             _RULE,
             f"💰 <b>倉位</b>   ${margin:.0f} 保證金 → ${notional:.0f} 名義價值  ({config.ALLOC_PCT:.0f}% · {lev}×)",
@@ -197,7 +197,7 @@ def event_alert(event: Dict[str, Any], trade: Trade, strategy: Strategy) -> Tupl
     tf_word = "4小時" if trade.tf == "4h" else trade.tf
 
     emoji = "🛡" if kind == "sl" else ("🎯" if kind == "tp" else "✅")
-    label = {"sl": "停損觸發", "tp": "停利觸發", "exit": "出場・回到均值"}.get(kind, kind.upper())
+    label = {"sl": "停損觸發", "tp": "停利觸發", "exit": "出場・趨勢移動停利（10根通道）" if strategy.kind == "trend_donchian" else "出場・回到均值"}.get(kind, kind.upper())
     money = f"{'+' if usd >= 0 else '−'}${abs(usd):.2f}"
 
     _result = "賺" if usd >= 0 else "賠"
@@ -243,7 +243,7 @@ def sample_alert() -> Tuple[Dict[str, Any], str]:
     _, text = entry_alert(trade, strat, 0.58, adx=18.0)
     banner = (
         "🧪 <b>測試訊息</b> — 這就是正式訊號的樣子。\n"
-        "不是真實交易。正式訊號只會在 4 小時 K 線收盤、ADX&lt;25 時發出。\n"
+        "不是真實交易。正式訊號只會在 4 小時 K 線收盤時發出（均值回歸 ADX&lt;25；趨勢突破 ADX&gt;20）。\n"
         f"{_RULE}\n"
     )
     text = banner + text
