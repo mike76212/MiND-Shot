@@ -1,16 +1,31 @@
-name: Binance Demo Place ETHUSDT TP/SL (one-off)
+name: Demo Place TP/SL (testnet)
 
-# One-off manual workflow: places missing TP/SL algo orders for the
-# existing ETHUSDT long on Binance Futures testnet/demo only.
-# Guarded: manual dispatch only, and the job runs only when the
-# confirm input matches exactly. The script re-verifies the position
-# and absence of existing orders before placing anything.
 on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: "Type PLACE_ETHUSDT_TPSL to place TP 1470.71 / SL 1394.59 on testnet"
+        description: "Type PLACE_MERGED_TPSL to place merged protection"
         required: true
+        type: string
+      eth_tp:
+        description: "ETHUSDT merged take-profit"
+        required: true
+        default: "1408.28"
+        type: string
+      eth_sl:
+        description: "ETHUSDT merged stop-loss"
+        required: true
+        default: "1320.87"
+        type: string
+      btc_tp:
+        description: "BTCUSDT merged take-profit"
+        required: true
+        default: "47436.9"
+        type: string
+      btc_sl:
+        description: "BTCUSDT merged stop-loss"
+        required: true
+        default: "43076.4"
         type: string
 
 permissions:
@@ -22,7 +37,7 @@ concurrency:
 
 jobs:
   place-tpsl:
-    if: inputs.confirm == 'PLACE_ETHUSDT_TPSL'
+    if: inputs.confirm == 'PLACE_MERGED_TPSL'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -30,8 +45,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Place TP/SL on Binance Futures testnet (demo only)
+      - name: Place merged TP/SL on Binance Futures testnet (demo only)
         env:
           BINANCE_DEMO_API_KEY: ${{ secrets.BINANCE_DEMO_API_KEY }}
           BINANCE_DEMO_API_SECRET: ${{ secrets.BINANCE_DEMO_API_SECRET }}
+          ETH_TP: ${{ inputs.eth_tp }}
+          ETH_SL: ${{ inputs.eth_sl }}
+          BTC_TP: ${{ inputs.btc_tp }}
+          BTC_SL: ${{ inputs.btc_sl }}
         run: python demo_place_tpsl.py

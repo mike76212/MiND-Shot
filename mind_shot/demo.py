@@ -125,114 +125,234 @@ def _place_close_algo(symbol: str, close_side: str, order_type: str, trigger_pri
     })
 
 
-def place_entry(trade: Trade) -> str:
-    if not enabled():
-        return ""
-    symbol = f"{trade.asset}USDT"
-    is_long = trade.side == Side.LONG.value
-    side = "BUY" if is_long else "SELL"
-    close_side = "SELL" if is_long else "BUY"
-    step = "準備下單"
-    entry_order_id = None
-    stop_placed = False
+def _detail(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        return _error_detail(exc)
+    return _exception_detail(exc)
+
+
+def merged_protection(trades, asset, side):
+    """Merged closePosition TP/SL for one symbol/side.
+
+    Binance allows only one closePosition TP and one SL per symbol
+    (a second one is rejected with -4130), so every open strategy
+    on the same symbol shares a single pair: the widest stop
+    (long: lowest SL, short: highest SL) and the nearest target
+    (long: lowest TP, short: highest TP).  A revert-to-mean trade
+    has no tp; its target (the mean) is a TP candidate.
+    """
+    sl_candidates = []
+    tp_candidates = []
+    for trade in trades or []:
+        if getattr(trade, "asset", None) != asset:
+            continue
+        if getattr(trade, "side", None) != side:
+            continue
+        if getattr(trade, "sl", None):
+            sl_candidates.append((trade.sl, trade.strategy_id))
+        if getattr(trade, "tp", None):
+            tp_candidates.append((trade.tp, trade.strategy_id))
+        target = getattr(trade, "target", None)
+        if target and ((side == "long" and target > trade.entry) or (side == "short" and target < trade.entry)):
+            tp_candidates.append((target, trade.strategy_id))
+    pick = min if side == "long" else max
+    sl = pick(sl_candidates) if sl_candidates else (None, None)
+    tp = pick(tp_candidates) if tp_candidates else (None, None)
+    return {"tp": tp[0], "tp_from": tp[1], "sl": sl[0], "sl_from": sl[1]}
+
+
+def open_algo_orders(symbol):
+    """Current algo open orders (correct endpoint: openAlgoOrders)."""
+    result = _call("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
+    return result if isinstance(result, list) else []
+
+
+def _existing_levels(orders):
+    levels = {"tp": None, "sl": None}
+    for order in orders or []:
+        if not isinstance(order, dict):
+            continue
+        if str(order.get("algoStatus", "NEW")).upper() not in ("NEW", "WORKING", ""):
+            continue
+        price = order.get("triggerPrice") or order.get("stopPrice")
+        if not price:
+            continue
+        order_type = str(order.get("type") or order.get("orderType") or "")
+        if "TAKE_PROFIT" in order_type:
+            levels["tp"] = float(price)
+        elif "STOP" in order_type:
+            levels["sl"] = float(price)
+    return levels
+
+
+def _levels_match(asset, desired, existing):
+    for key in ("tp", "sl"):
+        if desired.get(key) is None:
+            if existing.get(key) is not None:
+                return False
+        elif existing.get(key) is None:
+            return False
+        elif float(_price(asset, desired[key])) != float(existing[key]):
+            return False
+    return True
+
+
+def sync_protection(asset, side, trades, preserve_existing=False):
+    """Make the symbol carry exactly one merged TP/SL pair.
+
+    Queries open algo orders first: if the active closePosition
+    pair already matches the merged levels, nothing is placed
+    (no duplicate, so no -4130).  Otherwise existing algo orders
+    for the symbol are cancelled and one merged pair is placed.
+    With preserve_existing (caller does not know the other open
+    strategies), existing levels are merged in, so protection
+    only widens the SL / nears the TP, never narrows it.
+    Returns (notes, errors, desired); desired gains sl_placed /
+    tp_placed flags.  Error lines carry the step plus the
+    Binance code/msg from _call.
+    """
+    symbol = f"{asset}USDT"
+    desired = merged_protection(trades, asset, side)
+    desired["sl_placed"] = False
+    desired["tp_placed"] = False
+    notes = []
+    errors = []
     try:
-        qty = _qty(trade)
-        if qty <= 0:
-            raise ValueError(f"計算出的下單量為 {qty}，名義金額太小")
-        step = "設定逐倉模式"
+        existing_orders = open_algo_orders(symbol)
+    except Exception as exc:
+        errors.append(f"查詢保護單 {_detail(exc)}")
+        return notes, errors, desired
+    existing = _existing_levels(existing_orders)
+    if preserve_existing:
+        for key in ("tp", "sl"):
+            values = [v for v in (desired.get(key), existing.get(key)) if v]
+            if values:
+                desired[key] = min(values) if side == "long" else max(values)
+    if existing_orders and _levels_match(asset, desired, existing):
+        desired["sl_placed"] = existing["sl"] is not None
+        desired["tp_placed"] = existing["tp"] is not None
+        notes.append("保護單已存在 TP=" + str(existing["tp"]) + " SL=" + str(existing["sl"]) + "，不重複掛單")
+        return notes, errors, desired
+    if existing_orders:
         try:
-            _call("POST", "/fapi/v1/marginType", {
-                "symbol": symbol,
-                "marginType": "ISOLATED",
-            })
-        except urllib.error.HTTPError as err:
-            log.warning("demo marginType not changed for %s: %s", symbol, _error_detail(err))
-        except Exception as err:  # noqa: BLE001
-            log.warning("demo marginType not changed for %s: %s", symbol, _exception_detail(err))
-        step = "設定槓桿"
-        _call("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": int(config.LEVERAGE)})
+            _call("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol})
+        except Exception as exc:
+            errors.append(f"取消舊保護單 {_detail(exc)}")
+            return notes, errors, desired
+    close_side = "SELL" if side == "long" else "BUY"
+    placed = []
+    if desired.get("sl"):
+        try:
+            _place_close_algo(symbol, close_side, "STOP_MARKET", _price(asset, desired["sl"]))
+            desired["sl_placed"] = True
+            placed.append("SL=" + _price(asset, desired["sl"]) + "(" + str(desired["sl_from"]) + ")")
+        except Exception as exc:
+            errors.append(f"掛止損 {_detail(exc)}")
+    if desired.get("tp"):
+        try:
+            _place_close_algo(symbol, close_side, "TAKE_PROFIT_MARKET", _price(asset, desired["tp"]))
+            desired["tp_placed"] = True
+            placed.append("TP=" + _price(asset, desired["tp"]) + "(" + str(desired["tp_from"]) + ")")
+        except Exception as exc:
+            errors.append(f"掛止盈 {_detail(exc)}")
+    if placed:
+        notes.append("合併保護 " + " ".join(placed))
+    return notes, errors, desired
+
+
+def place_entry(trade: Trade, open_trades=None) -> str:
+    """Mirror a new paper trade onto Binance testnet.
+
+    open_trades: every currently open strategy trade (including
+    this one) so protection is merged per symbol instead of each
+    strategy placing its own closePosition pair.  When None,
+    existing protection levels are preserved and merged in.
+    """
+    symbol = f"{trade.asset}USDT"
+    side = "BUY" if trade.side == "long" else "SELL"
+    qty = _qty(trade)
+    entry_order_id = None
+    try:
+        _call("POST", "/fapi/v1/marginType", {"symbol": symbol, "marginType": "ISOLATED"})
+    except Exception as exc:
+        log.warning("demo marginType not changed for %s: %s", symbol, _detail(exc))
+    step = "設定槓桿"
+    try:
+        _call("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": config.LEVERAGE})
         step = "市價進場"
-        order = _call("POST", "/fapi/v1/order", {
-            "symbol": symbol,
-            "side": side,
-            "type": "MARKET",
-            "quantity": f"{qty:.3f}",
-            "newClientOrderId": _client_order_id(trade),
-        })
-        entry_order_id = order.get("orderId")
-        step = "掛止損 STOP_MARKET"
-        _place_close_algo(symbol, close_side, "STOP_MARKET", _price(trade.asset, trade.sl))
-        stop_placed = True
-        if trade.tp is not None:
-            step = "掛止盈 TAKE_PROFIT_MARKET"
-            _place_close_algo(symbol, close_side, "TAKE_PROFIT_MARKET", _price(trade.asset, trade.tp))
-        return (
-            f"\n🎮 <b>幣安模擬盤</b>：已下單 {symbol} {qty:.3f}，"
-            f"槓桿 {int(config.LEVERAGE)}x 逐倉，止損/止盈已掛，"
-            f"訂單編號 {entry_order_id}（假錢）"
-        )
-    except urllib.error.HTTPError as err:
-        detail = _error_detail(err)
-        log.warning("demo place_entry failed at %s: %s", step, detail)
-        return _entry_failure(step, detail, entry_order_id, stop_placed)
-    except Exception as err:  # noqa: BLE001 - never break signal delivery
-        detail = _exception_detail(err)
-        log.warning("demo place_entry failed at %s: %s", step, detail)
-        return _entry_failure(step, detail, entry_order_id, stop_placed)
+        order = _call("POST", "/fapi/v1/order", {"symbol": symbol, "side": side, "type": "MARKET", "quantity": f"{qty:.3f}", "newClientOrderId": _client_order_id(trade)})
+        entry_order_id = order.get("orderId") if isinstance(order, dict) else None
+    except Exception as exc:
+        detail = _detail(exc)
+        log.warning("demo entry %s %s: %s", step, symbol, detail)
+        return _entry_failure(step, detail, entry_order_id, False)
+    trades = list(open_trades) if open_trades is not None else [trade]
+    if trade not in trades:
+        trades.append(trade)
+    notes, errors, desired = sync_protection(trade.asset, trade.side, trades, preserve_existing=open_trades is None)
+    if errors:
+        detail = " ".join(notes + errors)
+        log.warning("demo protection %s: %s", symbol, detail)
+        return _entry_failure("保護單", detail, entry_order_id, desired.get("sl_placed", False))
+    detail = " ".join(notes)
+    return f"Demo 已下單 {symbol} {trade.side} qty={qty:.3f} orderId={entry_order_id} {detail}"
 
 
 def _entry_failure(step: str, detail: str, entry_order_id, stop_placed: bool) -> str:
-    line = f"\n🎮 <b>幣安模擬盤</b>：下單失敗（{step}；{detail}）"
-    if entry_order_id is not None and not stop_placed:
-        line += (
-            f" ⚠️ 市價單已送出（訂單編號 {entry_order_id}），但止損可能未掛上，"
-            "請立即檢查 testnet 持倉並手動補掛止損/止盈"
-        )
-    elif entry_order_id is not None:
-        line += (
-            f" ⚠️ 市價單與止損已送出（訂單編號 {entry_order_id}），"
-            "但止盈可能未掛上，請檢查 testnet 持倉"
-        )
+    line = f"Demo {step}失敗: {detail}"
+    if entry_order_id is not None:
+        line += f"（市價單已送出 orderId={entry_order_id}，"
+        line += "止損已掛）" if stop_placed else "保護單未完成，請手動確認）"
     return line
 
-def handle_event(event: dict, trade: Trade) -> str:
-    if not enabled():
-        return ""
+
+def position_amount(symbol):
+    rows = _call("GET", "/fapi/v2/positionRisk", {"symbol": symbol})
+    for row in rows if isinstance(rows, list) else []:
+        if row.get("symbol") == symbol:
+            return float(row.get("positionAmt") or 0)
+    return 0.0
+
+
+def handle_event(event: dict, trade: Trade, open_trades=None) -> str:
+    """Mirror a paper exit onto Binance testnet.
+
+    open_trades: strategy trades still open after this exit.
+    When other strategies on the same symbol remain, only this
+    strategy quantity is closed and protection is recomputed
+    as the merged pair for the remaining strategies -- the old
+    behaviour (close the whole merged position and cancel every
+    order for the symbol) stripped their protection.  Only when
+    nothing remains (or the position is already flat) are all
+    algo/regular orders for the symbol cancelled.
+    """
     symbol = f"{trade.asset}USDT"
+    remaining = [t for t in (open_trades or []) if t.asset == trade.asset and t.side == trade.side and t.strategy_id != trade.strategy_id]
+    step = "查詢部位"
     try:
-        if event.get("type") == "exit":
-            positions = _call("GET", "/fapi/v2/positionRisk", {"symbol": symbol})
-            for pos in positions if isinstance(positions, list) else []:
-                amt = float(pos.get("positionAmt", 0))
-                if amt != 0:
-                    _call("POST", "/fapi/v1/order", {
-                        "symbol": symbol,
-                        "side": "SELL" if amt > 0 else "BUY",
-                        "type": "MARKET",
-                        # 3 decimals to match entry quantity precision;
-                        # 2 decimals would leave a 0.003 ETH remainder.
-                        "quantity": f"{abs(amt):.3f}",
-                        "reduceOnly": "true",
-                    })
-        # TP/SL now live in the algo service, so cancelling regular open
-        # orders alone would leave the other leg armed.  Best-effort each:
-        # one failing must not stop the other.
-        for path in ("/fapi/v1/algoOpenOrders", "/fapi/v1/allOpenOrders"):
-            try:
-                _call("DELETE", path, {"symbol": symbol})
-            except Exception as err:  # noqa: BLE001
-                log.warning("demo cancel %s failed for %s: %s", path, symbol, _exception_detail(err))
-        return "\n🎮 <b>幣安模擬盤</b>：已同步出場（假錢）"
-    except urllib.error.HTTPError as err:
-        detail = _error_detail(err)
-        log.warning("demo handle_event failed: %s", detail)
-        return f"\n🎮 <b>幣安模擬盤</b>：同步出場失敗（{detail}）"
-
-    except Exception as err:  # noqa: BLE001 - never break signal delivery
-        detail = _exception_detail(err)
-        log.warning("demo handle_event failed: %s", detail)
-        return f"\n🎮 <b>幣安模擬盤</b>：同步出場失敗（{detail}）"
-
-
-__all__ = ["enabled", "place_entry", "handle_event"]
-
+        amount = position_amount(symbol)
+        if amount == 0:
+            step = "取消保護單"
+            _call("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol})
+            _call("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol})
+            return f"Demo {symbol} 已同步出場，部位已平，保護單已取消"
+        close_side = "SELL" if amount > 0 else "BUY"
+        close_qty = abs(amount) if not remaining else min(abs(amount), _qty(trade))
+        step = "市價平倉"
+        order = _call("POST", "/fapi/v1/order", {"symbol": symbol, "side": close_side, "type": "MARKET", "quantity": f"{close_qty:.3f}", "reduceOnly": "true"})
+        order_id = order.get("orderId") if isinstance(order, dict) else None
+        if remaining:
+            notes, errors, desired = sync_protection(trade.asset, trade.side, remaining)
+            detail = " ".join(notes + errors)
+            if errors:
+                log.warning("demo exit protection %s: %s", symbol, detail)
+                return f"Demo 已同步出場 {symbol} qty={close_qty:.3f} orderId={order_id}，但保護單同步失敗: {detail}"
+            return f"Demo 已同步出場 {symbol} qty={close_qty:.3f} orderId={order_id}，其餘策略保護已重算 {detail}"
+        step = "取消保護單"
+        _call("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol})
+        _call("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol})
+        return f"Demo 已同步出場 {symbol} qty={close_qty:.3f} orderId={order_id}，保護單已取消"
+    except Exception as exc:
+        detail = _detail(exc)
+        log.warning("demo exit %s %s: %s", step, symbol, detail)
+        return f"Demo {step}失敗 {symbol}: {detail}"

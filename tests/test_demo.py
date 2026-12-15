@@ -97,3 +97,82 @@ class DemoEntryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _ns(strategy_id, entry=1384.44, sl=1336.76, tp=1408.28, target=None, asset="ETH", side="long"):
+    return SimpleNamespace(strategy_id=strategy_id, asset=asset, side=side, entry=entry, sl=sl, tp=tp, target=target, opened_bar=1765713600)
+
+
+class MergedProtectionTests(unittest.TestCase):
+    def test_merged_levels_long_widest_sl_nearest_tp(self):
+        trades = [_ns("vwap_bracket_eth"), _ns("rsi2_bracket_eth"), _ns("vwap_revert_eth", sl=1320.87, tp=None, target=1449.81)]
+        merged = demo.merged_protection(trades, "ETH", "long")
+        self.assertEqual(merged["sl"], 1320.87)
+        self.assertEqual(merged["sl_from"], "vwap_revert_eth")
+        self.assertEqual(merged["tp"], 1408.28)
+
+    def test_revert_target_can_be_nearest_tp(self):
+        trades = [_ns("vwap_bracket_eth"), _ns("vwap_revert_eth", sl=1320.87, tp=None, target=1400.0)]
+        merged = demo.merged_protection(trades, "ETH", "long")
+        self.assertEqual(merged["tp"], 1400.0)
+        self.assertEqual(merged["tp_from"], "vwap_revert_eth")
+
+    def test_sync_no_duplicate_when_existing_matches(self):
+        calls = []
+        existing = [{"type": "STOP_MARKET", "triggerPrice": "1320.87", "algoStatus": "NEW"}, {"type": "TAKE_PROFIT_MARKET", "triggerPrice": "1408.28", "algoStatus": "NEW"}]
+        def fake_call(method, path, params):
+            calls.append((method, path, params))
+            return existing if path == "/fapi/v1/openAlgoOrders" else {"orderId": 1}
+        trades = [_ns("vwap_bracket_eth"), _ns("vwap_revert_eth", sl=1320.87, tp=None, target=1449.81)]
+        with mock.patch.object(demo, "_call", fake_call):
+            notes, errors, desired = demo.sync_protection("ETH", "long", trades)
+        self.assertEqual(errors, [])
+        self.assertEqual([(m, p) for m, p, _ in calls], [("GET", "/fapi/v1/openAlgoOrders")])
+
+    def test_sync_replaces_existing_with_merged_pair(self):
+        calls = []
+        existing = [{"type": "STOP_MARKET", "triggerPrice": "1394.59", "algoStatus": "NEW"}, {"type": "TAKE_PROFIT_MARKET", "triggerPrice": "1470.71", "algoStatus": "NEW"}]
+        def fake_call(method, path, params):
+            calls.append((method, path, params))
+            return existing if path == "/fapi/v1/openAlgoOrders" else {"orderId": 1}
+        trades = [_ns("vwap_bracket_eth"), _ns("vwap_revert_eth", sl=1320.87, tp=None, target=1449.81)]
+        with mock.patch.object(demo, "_call", fake_call):
+            notes, errors, desired = demo.sync_protection("ETH", "long", trades)
+        self.assertEqual(errors, [])
+        self.assertIn(("DELETE", "/fapi/v1/algoOpenOrders"), [(m, p) for m, p, _ in calls])
+        triggers = sorted(params["triggerPrice"] for m, p, params in calls if p == "/fapi/v1/algoOrder")
+        self.assertEqual(triggers, ["1320.87", "1408.28"])
+
+    def test_exit_keeps_other_strategy_protection(self):
+        calls = []
+        existing = [{"type": "STOP_MARKET", "triggerPrice": "1320.87", "algoStatus": "NEW"}, {"type": "TAKE_PROFIT_MARKET", "triggerPrice": "1408.28", "algoStatus": "NEW"}]
+        def fake_call(method, path, params):
+            calls.append((method, path, params))
+            if path == "/fapi/v2/positionRisk":
+                return [{"symbol": "ETHUSDT", "positionAmt": "0.324"}]
+            if path == "/fapi/v1/openAlgoOrders":
+                return existing
+            return {"orderId": 7}
+        exiting = _ns("stoch_bracket_eth", entry=1449.95, sl=1394.59, tp=1470.71)
+        remaining = [_ns("vwap_bracket_eth"), _ns("vwap_revert_eth", sl=1320.87, tp=None, target=1449.81)]
+        with mock.patch.object(demo, "_call", fake_call):
+            line = demo.handle_event({"type": "trade_closed"}, exiting, open_trades=remaining)
+        paths = [(m, p) for m, p, _ in calls]
+        self.assertNotIn(("DELETE", "/fapi/v1/allOpenOrders"), paths)
+        close = [params for m, p, params in calls if p == "/fapi/v1/order"][0]
+        self.assertLess(float(close["quantity"]), 0.324)
+        self.assertIn("已同步出場", line)
+
+    def test_exit_last_strategy_cancels_all(self):
+        calls = []
+        def fake_call(method, path, params):
+            calls.append((method, path, params))
+            if path == "/fapi/v2/positionRisk":
+                return [{"symbol": "ETHUSDT", "positionAmt": "0.108"}]
+            return {"orderId": 7}
+        with mock.patch.object(demo, "_call", fake_call):
+            line = demo.handle_event({"type": "trade_closed"}, _ns("vwap_bracket_eth"), open_trades=[])
+        paths = [(m, p) for m, p, _ in calls]
+        self.assertIn(("DELETE", "/fapi/v1/algoOpenOrders"), paths)
+        self.assertIn(("DELETE", "/fapi/v1/allOpenOrders"), paths)
+        self.assertIn("已同步出場", line)

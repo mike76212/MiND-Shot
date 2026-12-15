@@ -128,6 +128,17 @@ def _base_result(strategy: Strategy, candles: List) -> Dict[str, Any]:
     }
 
 
+def _open_trades(gs, exclude_id=None):
+    trades = []
+    for strategy_id, entry in (gs or {}).items():
+        if strategy_id == exclude_id or not isinstance(entry, dict):
+            continue
+        trade = entry.get("active_trade")
+        if trade is not None:
+            trades.append(trade)
+    return trades
+
+
 def _advance_open_trade(
     strategy: Strategy,
     st: Dict[str, Any],
@@ -142,7 +153,7 @@ def _advance_open_trade(
     for ev in events:
         res["events"].append(ev)
         payload, text = notifier.event_alert(ev, trade, strategy)
-        text += demo.handle_event(ev, trade)
+        text += demo.handle_event(ev, trade, open_trades=_open_trades(gs, exclude_id=trade.strategy_id))
         notifier.deliver(payload, text)
     if closed and info:
         ml.update(st["ml"], trade.ml_snap, info["won"], info["gross_profit"], info["gross_loss"],
@@ -204,7 +215,7 @@ def _maybe_enter(
                                 "ev_ok": (ml_conf > breakeven) if breakeven else None}
             payload, text = notifier.entry_alert(trade, strategy, ml_conf,
                                                  adx=series["adx"][confirm_idx], breakeven=breakeven)
-            text += demo.place_entry(trade)
+            text += demo.place_entry(trade, open_trades=_open_trades(gs))
             notifier.deliver(payload, text)
             log.info("[%s] NEW %s @ %s  ml=%.1f%%", strategy.id, trade.side.upper(),
                      notifier.fmt(trade.entry), ml_conf * 100)

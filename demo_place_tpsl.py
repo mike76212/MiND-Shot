@@ -1,224 +1,69 @@
-"""One-off manual placement of missing TP/SL for an existing demo position.
+"""Guarded manual (re-)placement of merged TP/SL protection.
 
-Hard-coded for exactly one job (authorized 2026-12-14):
-  Binance Futures testnet/demo, ETHUSDT long, TP 1470.71, SL 1394.59.
+For ETHUSDT and BTCUSDT long testnet positions: verifies the
+position is non-zero, queries GET /fapi/v1/openAlgoOrders,
+keeps an existing pair that already matches the desired merged
+levels, otherwise cancels existing algo orders for the symbol
+and places one closePosition TP/SL pair, then verifies via
+openAlgoOrders.  No market orders are placed.  Testnet host is
+hard-coded in mind_shot.demo; secrets are never printed.
 
-Safety properties:
-  * Host is hard-coded to the testnet host; no live host is reachable.
-  * Secrets come only from the environment and are never printed.
-  * Read-only checks run first; aborts if the long is gone or any
-    open/algo order already exists for ETHUSDT.
-  * Only SELL conditional algo orders with closePosition=true are
-    placed. No market order, no position close.
+Levels come from ETH_TP/ETH_SL/BTC_TP/BTC_SL environment
+variables (workflow inputs).
 """
-
-from __future__ import annotations
-
-import hashlib
-import hmac
-import json
 import os
 import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
-HOST = "https://testnet.binancefuture.com"
-SYMBOL = "ETHUSDT"
-TP_TRIGGER = "1470.71"
-SL_TRIGGER = "1394.59"
-
-API_KEY = os.environ.get("BINANCE_DEMO_API_KEY", "")
-API_SECRET = os.environ.get("BINANCE_DEMO_API_SECRET", "")
+from mind_shot import demo
 
 
-def signed_request(method: str, path: str, params: dict | None = None):
-    """Return (http_status, parsed_json_or_text). Never prints secrets."""
-    query = dict(params or {})
-    query["timestamp"] = str(int(time.time() * 1000))
-    query["recvWindow"] = "10000"
-    encoded = urllib.parse.urlencode(query)
-    signature = hmac.new(
-        API_SECRET.encode(), encoded.encode(), hashlib.sha256
-    ).hexdigest()
-    url = f"{HOST}{path}?{encoded}&signature={signature}"
-    req = urllib.request.Request(
-        url, method=method, headers={"X-MBX-APIKEY": API_KEY}
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body = resp.read().decode("utf-8", "replace")
-            return resp.status, _parse(body)
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", "replace")
-        return exc.code, _parse(body)
-    except Exception as exc:  # network/TLS/timeout: no order state known
-        return 0, {"transport_error": f"{type(exc).__name__}: {exc}"}
+def _levels(asset):
+    tp = os.environ.get(asset + "_TP")
+    sl = os.environ.get(asset + "_SL")
+    if not tp or not sl:
+        raise SystemExit(f"missing {asset}_TP/{asset}_SL")
+    return float(tp), float(sl)
 
 
-def _parse(body: str):
-    try:
-        return json.loads(body)
-    except Exception:
-        return {"raw": body}
-
-
-def is_error(status: int, data) -> bool:
-    if status != 200:
-        return True
-    return isinstance(data, dict) and "code" in data and str(data.get("code")) not in ("200", "0")
-
-
-def as_list(data) -> list:
-    if isinstance(data, list):
-        return data
-    if isinstance(data, dict):
-        for key in ("orders", "data", "list"):
-            if isinstance(data.get(key), list):
-                return data[key]
-    return []
-
-
-def show(label: str, status: int, data) -> None:
-    print(f"{label}: HTTP {status} {json.dumps(data, sort_keys=True)}")
-
-
-def order_type_of(order: dict) -> str:
-    for key in ("type", "orderType", "algoType"):
-        value = order.get(key)
-        if value and value != "CONDITIONAL":
-            return str(value)
-    return ""
-
-
-def trigger_of(order: dict) -> str:
-    for key in ("triggerPrice", "stopPrice", "price"):
-        value = order.get(key)
-        if value not in (None, "", "0", "0.0", 0):
-            return str(value)
-    return ""
+def _place(asset):
+    symbol = asset + "USDT"
+    tp, sl = _levels(asset)
+    amount = demo.position_amount(symbol)
+    print(symbol, "positionAmt", amount, "desired TP", demo._price(asset, tp), "SL", demo._price(asset, sl))
+    if amount == 0:
+        raise SystemExit(f"{symbol} position is flat; refusing to place protection")
+    if amount < 0:
+        raise SystemExit(f"{symbol} position is short; this script is for long positions")
+    existing = demo.open_algo_orders(symbol)
+    print(symbol, "existing openAlgoOrders", len(existing))
+    for order in existing:
+        print(symbol, "existing algoId", order.get("algoId"), "type", order.get("type") or order.get("orderType"), "triggerPrice", order.get("triggerPrice"), "algoStatus", order.get("algoStatus"))
+    desired = {"tp": tp, "sl": sl}
+    if existing and demo._levels_match(asset, desired, demo._existing_levels(existing)):
+        print(symbol, "existing protection already matches merged levels; keeping it")
+    else:
+        if existing:
+            print(symbol, "existing protection does not match merged levels; cancelling algo orders")
+            demo._call("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol})
+        sl_order = demo._place_close_algo(symbol, "SELL", "STOP_MARKET", demo._price(asset, sl))
+        print(symbol, "placed SL algoId", sl_order.get("algoId") if isinstance(sl_order, dict) else sl_order)
+        tp_order = demo._place_close_algo(symbol, "SELL", "TAKE_PROFIT_MARKET", demo._price(asset, tp))
+        print(symbol, "placed TP algoId", tp_order.get("algoId") if isinstance(tp_order, dict) else tp_order)
+    orders = demo.open_algo_orders(symbol)
+    print(symbol, "verified openAlgoOrders", len(orders))
+    for order in orders:
+        print(symbol, "algoId", order.get("algoId"), "type", order.get("type") or order.get("orderType"), "triggerPrice", order.get("triggerPrice"), "algoStatus", order.get("algoStatus"), "closePosition", order.get("closePosition"))
+    if not demo._levels_match(asset, desired, demo._existing_levels(orders)):
+        raise SystemExit(f"{symbol} verification failed: open algo orders do not match desired TP/SL")
 
 
 def main() -> int:
-    if not API_KEY or not API_SECRET:
-        print("ABORT: BINANCE_DEMO_API_KEY / BINANCE_DEMO_API_SECRET not set")
-        return 2
-    print(f"host={HOST} symbol={SYMBOL} tp={TP_TRIGGER} sl={SL_TRIGGER}")
-
-    # 1) Read-only: position must still be a nonzero ETHUSDT long.
-    status, data = signed_request(
-        "GET", "/fapi/v2/positionRisk", {"symbol": SYMBOL}
-    )
-    if is_error(status, data):
-        show("ABORT positionRisk failed", status, data)
+    if not demo.enabled():
+        print("demo credentials missing")
         return 1
-    positions = [p for p in as_list(data) if p.get("symbol") == SYMBOL]
-    longs = []
-    for pos in positions:
-        try:
-            amt = float(pos.get("positionAmt") or 0)
-        except (TypeError, ValueError):
-            amt = 0.0
-        print(
-            "position: positionAmt={} entryPrice={} markPrice={} "
-            "positionSide={} leverage={} unRealizedProfit={}".format(
-                pos.get("positionAmt"), pos.get("entryPrice"),
-                pos.get("markPrice"), pos.get("positionSide"),
-                pos.get("leverage"), pos.get("unRealizedProfit"),
-            )
-        )
-        if amt > 0:
-            longs.append(pos)
-    if not longs:
-        print("ABORT: no nonzero ETHUSDT long position; placing nothing")
-        return 1
-
-    # 2) Read-only: no existing open or algo TP/SL orders may exist.
-    #    Note: the algo endpoint is openAlgoOrders (algoOpenOrders 404s).
-    for path, label in (
-        ("/fapi/v1/openOrders", "openOrders"),
-        ("/fapi/v1/openAlgoOrders", "openAlgoOrders"),
-    ):
-        status, data = signed_request("GET", path, {"symbol": SYMBOL})
-        if is_error(status, data):
-            show(f"ABORT {label} check failed", status, data)
-            return 1
-        existing = as_list(data)
-        print(f"{label}: {len(existing)} existing order(s)")
-        if existing:
-            show(f"ABORT existing {label}", status, existing)
-            return 1
-
-    # 3) Place TP then SL, same fixed method as mind_shot/demo.py.
-    #    Both are attempted so a TP rejection still leaves SL protection;
-    #    neither is ever retried, so no duplicate can be created here.
-    failures = 0
-    for label, order_type, trigger in (
-        ("TP", "TAKE_PROFIT_MARKET", TP_TRIGGER),
-        ("SL", "STOP_MARKET", SL_TRIGGER),
-    ):
-        status, data = signed_request(
-            "POST",
-            "/fapi/v1/algoOrder",
-            {
-                "algoType": "CONDITIONAL",
-                "symbol": SYMBOL,
-                "side": "SELL",
-                "type": order_type,
-                "triggerPrice": trigger,
-                "closePosition": "true",
-                "workingType": "MARK_PRICE",
-            },
-        )
-        show(f"{label} {order_type} triggerPrice={trigger} result", status, data)
-        if is_error(status, data):
-            failures += 1
-
-    # 4) Read-only verification of final TP/SL state and position.
-    found = {}
-    for path, label in (
-        ("/fapi/v1/openAlgoOrders", "verify openAlgoOrders"),
-        ("/fapi/v1/openOrders", "verify openOrders"),
-    ):
-        status, data = signed_request("GET", path, {"symbol": SYMBOL})
-        show(label, status, data)
-        if is_error(status, data):
-            failures += 1
-            continue
-        for order in as_list(data):
-            if not isinstance(order, dict):
-                continue
-            otype, trigger = order_type_of(order), trigger_of(order)
-            try:
-                trigger_value = float(trigger)
-            except (TypeError, ValueError):
-                continue
-            if otype == "TAKE_PROFIT_MARKET" and abs(trigger_value - float(TP_TRIGGER)) < 1e-9:
-                found["TP"] = order
-            if otype == "STOP_MARKET" and abs(trigger_value - float(SL_TRIGGER)) < 1e-9:
-                found["SL"] = order
-    status, data = signed_request(
-        "GET", "/fapi/v2/positionRisk", {"symbol": SYMBOL}
-    )
-    if is_error(status, data):
-        show("verify positionRisk failed", status, data)
-        failures += 1
-    else:
-        for pos in as_list(data):
-            if pos.get("symbol") == SYMBOL:
-                print(
-                    "final position: positionAmt={} entryPrice={} "
-                    "markPrice={} positionSide={}".format(
-                        pos.get("positionAmt"), pos.get("entryPrice"),
-                        pos.get("markPrice"), pos.get("positionSide"),
-                    )
-                )
-    print(f"verified TP present: {'TP' in found}; verified SL present: {'SL' in found}")
-    if failures or set(found) != {"TP", "SL"}:
-        print("RESULT: INCOMPLETE - see exact results above; not retrying")
-        return 1
-    print("RESULT: OK - TP and SL algo orders verified open on testnet")
+    for asset in ("ETH", "BTC"):
+        _place(asset)
+    print("protection verified for ETHUSDT and BTCUSDT")
     return 0
 
 
