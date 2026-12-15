@@ -34,11 +34,17 @@ class DemoEntryTests(unittest.TestCase):
 
         def fake_call(method, path, params):
             calls.append((method, path, params))
-            return {"orderId": 12345}
+            return {"orderId": 12345, "avgPrice": "1450.25"}
 
         with mock.patch.object(demo, "_call", side_effect=fake_call):
             line = demo.place_entry(_trade())
-        self.assertIn("已下單", line)
+        self.assertIn("🎮 幣安模擬盤（假錢）", line)
+        self.assertIn("・動作：做多 ETH（0.103 顆）", line)
+        self.assertIn("・訂單編號：12345", line)
+        self.assertIn("・進場價：1,450.25（市價單成交均價）", line)
+        self.assertIn("・停利價：1,470.71", line)
+        self.assertIn("・停損價：1,394.59", line)
+        self.assertIn("・策略：均值回歸（vwap_bracket_eth）", line)
         by_path = {path: params for _, path, params in calls}
         self.assertEqual(by_path["/fapi/v1/marginType"]["marginType"], "ISOLATED")
         self.assertEqual(by_path["/fapi/v1/leverage"]["leverage"], 10)
@@ -72,9 +78,29 @@ class DemoEntryTests(unittest.TestCase):
             line = demo.place_entry(_trade())
         self.assertIn("-4120", line)
         self.assertIn("Order type not supported.", line)
-        self.assertIn("掛止損", line)
-        self.assertIn("市價單已送出", line)
-        self.assertIn("999", line)
+        self.assertIn("・結果：下單失敗", line)
+        self.assertIn("・出錯步驟：保護單", line)
+        self.assertIn("掛止損失敗", line)
+        self.assertIn("・市價單：已送出，保護單未完成，請手動確認", line)
+        self.assertIn("・訂單編號：999", line)
+        self.assertIn("・策略：均值回歸（vwap_bracket_eth）", line)
+
+    def test_entry_btc_mean_reversion_bullet_format(self):
+        trade = _trade()
+        trade.asset = "BTC"
+        trade.entry = 44800.0
+        trade.tp = 47363.6
+        trade.sl = 42502.1
+        trade.strategy_id = "zscore_revert_btc"
+        with mock.patch.object(demo, "_call", lambda *args: {"orderId": 28731161448}):
+            line = demo.place_entry(trade)
+        self.assertIn("🎮 幣安模擬盤（假錢）", line)
+        self.assertIn("・動作：做多 BTC（0.003 顆）", line)
+        self.assertIn("・訂單編號：28731161448", line)
+        self.assertIn("・進場價：44,800.0（訊號進場價，市價單未回傳成交均價）", line)
+        self.assertIn("・停利價：47,363.6", line)
+        self.assertIn("・停損價：42,502.1", line)
+        self.assertIn("・策略：均值回歸（zscore_revert_btc）", line)
 
     def test_qty_and_price_precision(self):
         self.assertEqual(demo._qty(_trade()), 0.103)
@@ -90,7 +116,10 @@ class DemoEntryTests(unittest.TestCase):
 
         with mock.patch.object(demo, "_call", side_effect=fake_call):
             line = demo.handle_event({"type": "tp"}, _trade())
-        self.assertIn("已同步出場", line)
+        self.assertIn("・結果：已同步出場（部位已平）", line)
+        self.assertIn("・動作：做多 ETH 平倉", line)
+        self.assertIn("・保護單：已取消", line)
+        self.assertIn("・策略：均值回歸（vwap_bracket_eth）", line)
         self.assertIn(("DELETE", "/fapi/v1/algoOpenOrders"), calls)
         self.assertIn(("DELETE", "/fapi/v1/allOpenOrders"), calls)
 
