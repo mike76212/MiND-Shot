@@ -420,9 +420,6 @@ def handle_event(event: dict, trade: Trade, open_trades=None) -> str:
         ("訂單編號", order_id),
         ("出場價", f"{_fmt_price(trade.asset, avg_price)}（市價單成交均價）" if _fmt_price(trade.asset, avg_price) else None),
         ("出錯步驟", "保護單同步"), ("原因", detail),
-        ("原因", detail),
-        ("原因", detail),
-        ("原因", detail),
         ("策略", _strategy_label(trade)),
     ])
             return _status([
