@@ -62,7 +62,7 @@ class TestDonchianBreakout(unittest.TestCase):
         candles = candles_from_closes(closes)
         candles.append((80 * 14400, 140.0, 140.4, 139.6, 140.0, 100.0))
         series = compute_series(candles)
-        trade = open_trade(self.strat, candles, 79, series)
+        trade = open_trade(self.strat, candles, 79, series, {})
         self.assertIsNotNone(trade)
         self.assertEqual(trade.side, "long")
         # 2xATR stop, 6xATR far cap = 3R payoff; target = 10-bar exit channel.
@@ -107,7 +107,7 @@ class TestEmaPullback(unittest.TestCase):
         candles = self._pullback_candles()
         candles.append((80 * 14400, 136.8, 137.2, 136.4, 137.0, 100.0))
         series = compute_series(candles)
-        trade = open_trade(self.strat, candles, 79, series)
+        trade = open_trade(self.strat, candles, 79, series, {})
         self.assertIsNotNone(trade)
         # Stop below pullback low (133) by 0.5xATR buffer; target = 2R.
         self.assertLess(trade.sl, 133.0)
