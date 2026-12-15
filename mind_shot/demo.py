@@ -215,7 +215,7 @@ def _strategy_label(trade):
     sid = str(getattr(trade, "strategy_id", "") or "")
     spec = STRATEGY_BY_ID.get(sid)
     if spec is not None:
-        kind = "趨勢" if spec.is_trend() else "均值回歸"
+        kind = "趨勢" if spec.is_trend else "均值回歸"
     elif any(word in sid.lower() for word in ("revert", "zscore", "vwap", "rsi")):
         kind = "均值回歸"
     elif any(word in sid.lower() for word in ("trend", "donchian", "ema", "breakout")):
