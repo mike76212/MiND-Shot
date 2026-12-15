@@ -146,8 +146,8 @@ class Strategy:
         return v <= self.revert_level
 
     @property
-    def pair(self) -> str:
-        return f"{self.asset}/USDT"
+    def pair(self) -> tuple:
+        return (self.asset, self.timeframe)
 
 
 def compute_series(candles: Sequence[Candle]) -> Series:
