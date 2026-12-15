@@ -178,7 +178,7 @@ def distance_to_signal(strategy: Strategy, series: Dict[str, List[Optional[float
         "long_at": strategy.long_below,
         "short_at": strategy.short_above,
         "adx": round(adx_v, 1) if adx_v is not None else None,
-        "adx_ok": (adx_v is not None and adx_v < strategy.adx_max),
+        "adx_ok": (adx_v is not None and (adx_v > strategy.adx_min if strategy.adx_min is not None else adx_v < strategy.adx_max)),
     }
 
 
