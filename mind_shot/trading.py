@@ -87,13 +87,13 @@ def open_trade(
     if atr_val is None or atr_val <= 0:
         return None
     exec_idx = confirm_idx + 1
-    if exec_idx >= len(candles):
+    if exec_idx >= len(candles) or _stop_void(strategy, side, series, confirm_idx, candles[exec_idx][O]):
         return None  # no next bar to fill against yet
     entry = candles[exec_idx][O]
     sign = side.sign
-    sl = entry - sign * strategy.sl_atr * atr_val
-    tp = entry + sign * strategy.tp_atr * atr_val if (strategy.tp_atr is not None) else None
-    target = series[strategy.mean_price_key][confirm_idx] if strategy.mean_price_key is not None else None
+    sl = _stop_price(strategy, side, series, confirm_idx, entry, atr_val)
+    tp = _take_profit(strategy, side, entry, sl, atr_val)
+    target = series[strategy.target_key(side)][confirm_idx] if strategy.target_key(side) is not None else None
     return Trade(
         strategy_id=strategy.id,
         asset=strategy.asset,
@@ -176,8 +176,8 @@ def manage_trade(
                 trade.last_bar = candle[T]
                 return events, True, _close_info(trade, "exit", price)
 
-        if is_revert and strategy.mean_price_key is not None and series[strategy.mean_price_key][i] is not None:
-            trade.target = series[strategy.mean_price_key][i]
+        if is_revert and strategy.target_key(trade.side_enum) is not None and series[strategy.target_key(trade.side_enum)][i] is not None:
+            trade.target = series[strategy.target_key(trade.side_enum)][i]
         if not forming:
             trade.last_bar = candle[T]
 
@@ -200,3 +200,31 @@ def _close_info(trade: Trade, kind: str, exit_price: float) -> Dict[str, Any]:
 
 
 __all__ = ["Trade", "open_trade", "manage_trade"]
+
+
+def _stop_void(strategy: Strategy, side: Side, series, confirm_idx: int, entry: float) -> bool:
+    """True when an absolute stop (EMA pullback) is missing or already gapped through."""
+    key = strategy.stop_key(side)
+    if key is None:
+        return False
+    sl = series[key][confirm_idx]
+    return sl is None or (entry - sl) * side.sign <= 0
+
+
+def _stop_price(strategy: Strategy, side: Side, series, confirm_idx: int,
+                entry: float, atr_val: float) -> float:
+    """Absolute pullback stop when the strategy defines one, else ATR distance."""
+    key = strategy.stop_key(side)
+    if key is not None:
+        return series[key][confirm_idx]
+    return entry - side.sign * strategy.sl_atr * atr_val
+
+
+def _take_profit(strategy: Strategy, side: Side, entry: float, sl: float,
+                 atr_val: float) -> Optional[float]:
+    """R-multiple target (EMA pullback 2R) when defined, else ATR distance."""
+    if strategy.tp_r_multiple is not None:
+        return entry + side.sign * strategy.tp_r_multiple * abs(entry - sl)
+    if strategy.tp_atr is not None:
+        return entry + side.sign * strategy.tp_atr * atr_val
+    return None
