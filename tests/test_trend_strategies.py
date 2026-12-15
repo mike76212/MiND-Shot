@@ -131,7 +131,7 @@ class TestTrendRegistryAndAlerts(unittest.TestCase):
                       entry=100.0, init_sl=96.0, sl=96.0, tp=112.0,
                       exit_style="revert", opened_bar=80, last_bar=79,
                       ml_snap={}, target=94.0)
-        _payload, html = notifier.entry_alert(trade, strat, ml_p=0.6, adx=30.0)
+        _payload, html = notifier.entry_alert(trade, strat, ml_conf=0.6, adx=30.0)
         self.assertIn("趨勢・Donchian突破", html)
         self.assertIn("趨勢單做多", html)
         self.assertIn("未回測", html)
