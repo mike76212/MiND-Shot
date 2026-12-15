@@ -330,7 +330,7 @@ def build_snapshot(
         val = src[i] if (i < len(src) and src[i] is not None) else None
         if val is not None:
             scale = _STRETCH_SCALE.get(strat.source, 1.0)
-            beyond = (strat.long_below - val) if side == "long" else (val - strat.short_above)
+            beyond = (strat.long_below - val) if (side == "long" and strat.long_below is not None) else (val - strat.short_above) if strat.short_above is not None else 0.0
             x["stretch"] = _clamp(beyond / scale, -1, 3)
     p_tr: Optional[float] = None
     if trained_prob is not None and side in ("long", "short"):
