@@ -7,6 +7,12 @@ name: MiND-Shot Engine
 # The hourly cron below is just a restart mechanism: it queues a fresh
 # loop behind any loop still running (see concurrency), and starts one
 # promptly if the previous loop has already finished.
+# Self-relay: each normal run also dispatches the next run at startup
+# (see "Queue next relay run"), because the schedule trigger proved
+# unreliable (no run was queued after run #12 finished). workflow_dispatch
+# is an event the GITHUB_TOKEN is allowed to trigger, and the dispatched
+# run queues behind the current one via the concurrency group below.
+# The hourly cron stays as a backup restart mechanism.
 # ─────────────────────────────────────────────────────────────────────────
 on:
   schedule:
@@ -20,6 +26,7 @@ on:
 
 permissions:
   contents: write
+  actions: write   # dispatch the next relay run (workflow_dispatch)
 
 # One FIXED group serialises polls: two staggered cron runs can no longer trade
 # on the same stale state simultaneously (double alerts, lost closes on the
@@ -48,17 +55,38 @@ jobs:
         with:
           python-version: '3.11'
 
+      # Self-relay: queue the NEXT loop now, before this one starts polling.
+      # The dispatched run waits behind this run in the concurrency group
+      # (cancel-in-progress: false), so the chain continues back-to-back
+      # without depending on the unreliable schedule trigger.
+      # workflow_dispatch is allowed with GITHUB_TOKEN (unlike most events,
+      # which do not trigger new runs when fired by GITHUB_TOKEN).
+      # Skipped for test_alert so a delivery test does not start a chain.
+      # continue-on-error: a failed dispatch must not kill this run's checks;
+      # it is surfaced as a warning and the hourly cron remains as backup.
+      - name: Queue next relay run
+        if: ${{ inputs.test_alert != true }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh workflow run engine.yml --repo "${{ github.repository }}" --ref main -f test_alert=false; then
+            echo "Queued next relay run; it will wait behind this run via the concurrency group."
+          else
+            echo "::warning::Self-relay dispatch FAILED - next run was NOT queued; hourly cron backup remains."
+          fi
+
       - name: Run MiND-Shot Engine
         env:
           # ── Delivery — set ONE in repo Settings → Secrets → Actions ──
-          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}          # Make.com / n8n / Pipedream
-          TG_TOKEN: ${{ secrets.TG_TOKEN }}                # OR Telegram bot token
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}            # OR Telegram chat id
-          BINANCE_DEMO_API_KEY: ${{ secrets.BINANCE_DEMO_API_KEY }}
+          WEBHOOK_URL:   ${{ secrets.WEBHOOK_URL }}      # Make.com / n8n / Pipedream
+          TG_TOKEN:      ${{ secrets.TG_TOKEN }}         # OR Telegram bot token
+          TG_CHAT_ID:    ${{ secrets.TG_CHAT_ID }}       # OR Telegram chat id
+          BINANCE_DEMO_API_KEY:    ${{ secrets.BINANCE_DEMO_API_KEY }}
           BINANCE_DEMO_API_SECRET: ${{ secrets.BINANCE_DEMO_API_SECRET }}
-          LEVERAGE: ${{ vars.LEVERAGE || '10' }}            # Repo variable (not secret)
-          ACCOUNT_USD: ${{ vars.ACCOUNT_USD || '100' }}    # wallet size for sizing display
-          ALLOC_PCT: ${{ vars.ALLOC_PCT || '15' }}         # % of wallet per trade
+          LEVERAGE:    ${{ vars.LEVERAGE || '10' }}      # Repo variable (not secret)
+          ACCOUNT_USD: ${{ vars.ACCOUNT_USD || '100' }}  # wallet size for sizing display
+          ALLOC_PCT:   ${{ vars.ALLOC_PCT || '15' }}     # % of wallet per trade
           # The bash loop below polls every 15 minutes; one engine poll per
           # iteration is plenty (the engine skips fast when no new 4h candle
           # has closed).
