@@ -84,9 +84,9 @@ class Strategy:
         if adx is None or value is None or adx >= self.adx_max:
             return None
         if self.long_below is not None and value < self.long_below:
-            return "long"
+            return Side.LONG
         if self.short_above is not None and value > self.short_above:
-            return "short"
+            return Side.SHORT
         return None
 
     def _donchian_entry(self, series: Series, i: int) -> Optional[Side]:
@@ -102,9 +102,9 @@ class Strategy:
         if self.adx_min is not None and adx <= self.adx_min:
             return None  # ranging market: breakouts are not trusted
         if close > high and ema20 > ema50:
-            return "long"
+            return Side.LONG
         if close < low and ema20 < ema50:
-            return "short"
+            return Side.SHORT
         return None
 
     def _ema_pullback_entry(self, series: Series, i: int) -> Optional[Side]:
@@ -126,11 +126,11 @@ class Strategy:
         if ema20 > ema50 and low <= ema20 < close and close > open_ and low > ema50:
             stop = series["ema_pullback_long_stop"][i]
             if stop is not None and stop < close:
-                return "long"
+                return Side.LONG
         if ema20 < ema50 and high >= ema20 > close and close < open_ and high < ema50:
             stop = series["ema_pullback_short_stop"][i]
             if stop is not None and stop > close:
-                return "short"
+                return Side.SHORT
         return None
 
     def should_exit(self, series: Series, i: int, side: Side) -> bool:
