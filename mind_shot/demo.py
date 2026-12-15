@@ -30,6 +30,7 @@ import urllib.request
 
 from . import config
 from .models import Side
+from .strategies import STRATEGY_BY_ID
 from .trading import Trade
 
 log = logging.getLogger("mind_shot.demo")
@@ -197,6 +198,47 @@ def _levels_match(asset, desired, existing):
     return True
 
 
+_TITLE = "🎮 幣安模擬盤（假錢）"
+
+
+def _fmt_price(asset, price):
+    try:
+        value = float(price)
+    except (TypeError, ValueError):
+        return None
+    if not value:
+        return None
+    return f"{value:,.1f}" if asset == "BTC" else f"{value:,.2f}"
+
+
+def _strategy_label(trade):
+    sid = str(getattr(trade, "strategy_id", "") or "")
+    spec = STRATEGY_BY_ID.get(sid)
+    if spec is not None:
+        kind = "趨勢" if spec.is_trend() else "均值回歸"
+    elif any(word in sid.lower() for word in ("revert", "zscore", "vwap", "rsi")):
+        kind = "均值回歸"
+    elif any(word in sid.lower() for word in ("trend", "donchian", "ema", "breakout")):
+        kind = "趨勢"
+    else:
+        return sid or "未知"
+    return f"{kind}（{sid}）"
+
+
+def _action_label(trade, qty=None):
+    action = "做多" if trade.side == "long" else "做空" if trade.side == "short" else str(trade.side)
+    label = f"{action} {trade.asset}"
+    if qty is not None:
+        label += f"（{qty:.3f} 顆）"
+    return label
+
+
+def _status(rows):
+    lines = [_TITLE]
+    lines += [f"・{key}：{value}" for key, value in rows if value not in (None, "")]
+    return "\n".join(lines)
+
+
 def sync_protection(asset, side, trades, preserve_existing=False):
     """Make the symbol carry exactly one merged TP/SL pair.
 
@@ -220,7 +262,7 @@ def sync_protection(asset, side, trades, preserve_existing=False):
     try:
         existing_orders = open_algo_orders(symbol)
     except Exception as exc:
-        errors.append(f"查詢保護單 {_detail(exc)}")
+        errors.append(f"查詢保護單失敗（{_detail(exc)}）")
         return notes, errors, desired
     existing = _existing_levels(existing_orders)
     if preserve_existing:
@@ -231,13 +273,13 @@ def sync_protection(asset, side, trades, preserve_existing=False):
     if existing_orders and _levels_match(asset, desired, existing):
         desired["sl_placed"] = existing["sl"] is not None
         desired["tp_placed"] = existing["tp"] is not None
-        notes.append("保護單已存在 TP=" + str(existing["tp"]) + " SL=" + str(existing["sl"]) + "，不重複掛單")
+        notes.append(f"保護單已存在（停利 {_fmt_price(asset, existing['tp'])}、停損 {_fmt_price(asset, existing['sl'])}），不重複掛單")
         return notes, errors, desired
     if existing_orders:
         try:
             _call("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol})
         except Exception as exc:
-            errors.append(f"取消舊保護單 {_detail(exc)}")
+            errors.append(f"取消舊保護單失敗（{_detail(exc)}）")
             return notes, errors, desired
     close_side = "SELL" if side == "long" else "BUY"
     placed = []
@@ -245,18 +287,18 @@ def sync_protection(asset, side, trades, preserve_existing=False):
         try:
             _place_close_algo(symbol, close_side, "STOP_MARKET", _price(asset, desired["sl"]))
             desired["sl_placed"] = True
-            placed.append("SL=" + _price(asset, desired["sl"]) + "(" + str(desired["sl_from"]) + ")")
+            placed.append(f"停損 {_fmt_price(asset, desired['sl'])}（來自 {desired['sl_from']}）")
         except Exception as exc:
-            errors.append(f"掛止損 {_detail(exc)}")
+            errors.append(f"掛止損失敗（{_detail(exc)}）")
     if desired.get("tp"):
         try:
             _place_close_algo(symbol, close_side, "TAKE_PROFIT_MARKET", _price(asset, desired["tp"]))
             desired["tp_placed"] = True
-            placed.append("TP=" + _price(asset, desired["tp"]) + "(" + str(desired["tp_from"]) + ")")
+            placed.append(f"停利 {_fmt_price(asset, desired['tp'])}（來自 {desired['tp_from']}）")
         except Exception as exc:
-            errors.append(f"掛止盈 {_detail(exc)}")
+            errors.append(f"掛止盈失敗（{_detail(exc)}）")
     if placed:
-        notes.append("合併保護 " + " ".join(placed))
+        notes.append("合併保護單已掛好：" + "；".join(placed))
     return notes, errors, desired
 
 
@@ -272,6 +314,7 @@ def place_entry(trade: Trade, open_trades=None) -> str:
     side = "BUY" if trade.side == "long" else "SELL"
     qty = _qty(trade)
     entry_order_id = None
+    avg_price = None
     try:
         _call("POST", "/fapi/v1/marginType", {"symbol": symbol, "marginType": "ISOLATED"})
     except Exception as exc:
@@ -282,28 +325,47 @@ def place_entry(trade: Trade, open_trades=None) -> str:
         step = "市價進場"
         order = _call("POST", "/fapi/v1/order", {"symbol": symbol, "side": side, "type": "MARKET", "quantity": f"{qty:.3f}", "newClientOrderId": _client_order_id(trade)})
         entry_order_id = order.get("orderId") if isinstance(order, dict) else None
+        avg_price = order.get("avgPrice") if isinstance(order, dict) else None
     except Exception as exc:
         detail = _detail(exc)
         log.warning("demo entry %s %s: %s", step, symbol, detail)
-        return _entry_failure(step, detail, entry_order_id, False)
+        return _entry_failure(step, detail, entry_order_id, False, trade, qty)
     trades = list(open_trades) if open_trades is not None else [trade]
     if trade not in trades:
         trades.append(trade)
     notes, errors, desired = sync_protection(trade.asset, trade.side, trades, preserve_existing=open_trades is None)
     if errors:
-        detail = " ".join(notes + errors)
+        detail = "；".join(notes + errors)
         log.warning("demo protection %s: %s", symbol, detail)
-        return _entry_failure("保護單", detail, entry_order_id, desired.get("sl_placed", False))
-    detail = " ".join(notes)
-    return f"Demo 已下單 {symbol} {trade.side} qty={qty:.3f} orderId={entry_order_id} {detail}"
+        return _entry_failure("保護單", detail, entry_order_id, desired.get("sl_placed", False), trade, qty)
+    detail = "；".join(notes)
+    avg = _fmt_price(trade.asset, avg_price)
+    entry_price = f"{avg}（市價單成交均價）" if avg else f"{_fmt_price(trade.asset, trade.entry)}（訊號進場價，市價單未回傳成交均價）"
+    return _status([
+        ("動作", _action_label(trade, qty)),
+        ("訂單編號", entry_order_id),
+        ("進場價", entry_price),
+        ("停利價", _fmt_price(trade.asset, trade.tp if trade.tp is not None else getattr(trade, "target", None))),
+        ("停損價", _fmt_price(trade.asset, trade.sl)),
+        ("策略", _strategy_label(trade)),
+        ("保護單", detail),
+    ])
 
 
-def _entry_failure(step: str, detail: str, entry_order_id, stop_placed: bool) -> str:
-    line = f"Demo {step}失敗: {detail}"
-    if entry_order_id is not None:
-        line += f"（市價單已送出 orderId={entry_order_id}，"
-        line += "止損已掛）" if stop_placed else "保護單未完成，請手動確認）"
-    return line
+def _entry_failure(step: str, detail: str, entry_order_id, stop_placed: bool, trade=None, qty=None) -> str:
+    rows = [
+        ("結果", "下單失敗"),
+        ("動作", _action_label(trade, qty) if trade is not None else None),
+        ("出錯步驟", step),
+        ("原因", detail),
+        ("訂單編號", entry_order_id),
+        ("市價單", ("已送出，止損已掛" if stop_placed else "已送出，保護單未完成，請手動確認") if entry_order_id else None),
+        ("策略", _strategy_label(trade) if trade is not None else None),
+    ]
+    return _status(rows)
+         
+         
+     
 
 
 def position_amount(symbol):
@@ -335,24 +397,60 @@ def handle_event(event: dict, trade: Trade, open_trades=None) -> str:
             step = "取消保護單"
             _call("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol})
             _call("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol})
-            return f"Demo {symbol} 已同步出場，部位已平，保護單已取消"
+            return _status([
+        ("結果", "已同步出場（部位已平）"),
+        ("動作", _action_label(trade) + " 平倉"),
+        ("保護單", "已取消"),
+        ("策略", _strategy_label(trade)),
+    ])
         close_side = "SELL" if amount > 0 else "BUY"
         close_qty = abs(amount) if not remaining else min(abs(amount), _qty(trade))
         step = "市價平倉"
         order = _call("POST", "/fapi/v1/order", {"symbol": symbol, "side": close_side, "type": "MARKET", "quantity": f"{close_qty:.3f}", "reduceOnly": "true"})
         order_id = order.get("orderId") if isinstance(order, dict) else None
+        avg_price = order.get("avgPrice") if isinstance(order, dict) else None
         if remaining:
             notes, errors, desired = sync_protection(trade.asset, trade.side, remaining)
-            detail = " ".join(notes + errors)
+            detail = "；".join(notes + errors)
             if errors:
                 log.warning("demo exit protection %s: %s", symbol, detail)
-                return f"Demo 已同步出場 {symbol} qty={close_qty:.3f} orderId={order_id}，但保護單同步失敗: {detail}"
-            return f"Demo 已同步出場 {symbol} qty={close_qty:.3f} orderId={order_id}，其餘策略保護已重算 {detail}"
+                return _status([
+        ("結果", "已同步出場，但保護單同步失敗"),
+        ("動作", _action_label(trade, close_qty) + " 平倉"),
+        ("訂單編號", order_id),
+        ("出場價", f"{_fmt_price(trade.asset, avg_price)}（市價單成交均價）" if _fmt_price(trade.asset, avg_price) else None),
+        ("出錯步驟", "保護單同步"), ("原因", detail),
+        ("原因", detail),
+        ("原因", detail),
+        ("原因", detail),
+        ("策略", _strategy_label(trade)),
+    ])
+            return _status([
+        ("結果", "已同步出場"),
+        ("動作", _action_label(trade, close_qty) + " 平倉"),
+        ("訂單編號", order_id),
+        ("出場價", f"{_fmt_price(trade.asset, avg_price)}（市價單成交均價）" if _fmt_price(trade.asset, avg_price) else None),
+        ("保護單", "其餘策略保護已重算" + (f"（{detail}）" if detail else "")),
+        ("策略", _strategy_label(trade)),
+    ])
         step = "取消保護單"
         _call("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": symbol})
         _call("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol})
-        return f"Demo 已同步出場 {symbol} qty={close_qty:.3f} orderId={order_id}，保護單已取消"
+        return _status([
+        ("結果", "已同步出場"),
+        ("動作", _action_label(trade, close_qty) + " 平倉"),
+        ("訂單編號", order_id),
+        ("出場價", f"{_fmt_price(trade.asset, avg_price)}（市價單成交均價）" if _fmt_price(trade.asset, avg_price) else None),
+        ("保護單", "已取消"),
+        ("策略", _strategy_label(trade)),
+    ])
     except Exception as exc:
         detail = _detail(exc)
         log.warning("demo exit %s %s: %s", step, symbol, detail)
-        return f"Demo {step}失敗 {symbol}: {detail}"
+        return _status([
+        ("結果", "出場同步失敗"),
+        ("動作", _action_label(trade) + " 平倉"),
+        ("出錯步驟", step),
+        ("原因", detail),
+        ("策略", _strategy_label(trade)),
+    ])
