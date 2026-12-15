@@ -174,7 +174,7 @@ def compute_series(candles: Sequence[Candle]) -> Series:
         "adx": ind.adx(highs, lows, closes, 14),
         "rsi2": ind.rsi(closes, 2),
         "rsi14": ind.rsi(closes, 14),
-        "stoch_k": ind.stochastic(highs, lows, closes, 14),
+        "stoch_k": ind.stochastic_k(highs, lows, closes, 14),
         "zscore": ind.zscore(closes, 20),
         "vwap_z": ind.vwap_deviation_z(highs, lows, closes, vols, 20),
         # mean-reversion exit anchors (actual prices, for target display)
