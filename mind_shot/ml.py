@@ -190,7 +190,7 @@ def breakeven_p(strategy_id: str) -> Optional[float]:
     ``sl/(sl+tp)`` in ATR units (fees excluded; they nudge it slightly higher).
     ``None`` for revert strategies, whose payoff is not fixed."""
     s = _STRAT_BY_ID.get(strategy_id)
-    if not s or s.tp_atr is None or (s.sl_atr + s.tp_atr) <= 0:
+    if not s or s.tp_atr is None or s.exit_style.value != "bracket" or (s.sl_atr + s.tp_atr) <= 0:
         return None
     return s.sl_atr / (s.sl_atr + s.tp_atr)
 
