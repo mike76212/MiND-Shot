@@ -30,25 +30,25 @@ class Strategy:
 
     id: str
     name: str
-    asset: str                 # "BTC" | "ETH"
-    timeframe: str             # "4h"
-    source: str                # indicator series key driving the entry
-    long_below: Optional[float]   # mean-reversion: long when source < this
-    short_above: Optional[float]  # mean-reversion: short when source > this
-    adx_max: float             # mean-reversion range filter (ADX < adx_max)
-    sl_atr: float              # hard stop distance in ATR(14) units
+    asset: str                       # "BTC" | "ETH"
+    timeframe: str                   # "4h"
+    source: str                      # indicator series key driving the entry
+    long_below: Optional[float]      # mean-reversion: long when source < this
+    short_above: Optional[float]     # mean-reversion: short when source > this
+    adx_max: float                   # mean-reversion range filter (ADX < adx_max)
     exit_style: ExitStyle
-    tp_atr: Optional[float] = None        # bracket take-profit in ATR units
-    revert_level: Optional[float] = None  # source crossing this = revert exit
+    sl_atr: float                    # hard stop distance in ATR(14) units
+    tp_atr: Optional[float] = None   # bracket take-profit in ATR units
+    revert_level: float = 0.0        # source crossing this = revert exit
     mean_price_key: Optional[str] = None  # series key of the mean price
-    backtest_win_rate: float = 0.0        # playbook figure (percent); 0 = 未回測
-    description: str = ""                 # zh-TW one-liner for Telegram alerts
+    backtest_win_rate: float = 0.0   # playbook figure (percent); 0 = 未回測
+    description: str = ""            # zh-TW one-liner for Telegram alerts
     # --- trend-following extensions (defaults keep mean-reversion behaviour) ---
-    kind: str = "mean_reversion"  # mean_reversion | trend_donchian | trend_ema_pullback
-    adx_min: Optional[float] = None       # trend filter: ADX(14) > adx_min
-    warmup_bars: int = 0                  # no signal before this bar index
-    stop_key_long: Optional[str] = None   # series key: absolute long stop price
-    stop_key_short: Optional[str] = None  # series key: absolute short stop price
+    kind: str = "mean_reversion"     # mean_reversion | trend_donchian | trend_ema_pullback
+    adx_min: Optional[float] = None  # trend filter: ADX(14) > adx_min
+    warmup_bars: int = 0             # no signal before this bar index
+    stop_key_long: Optional[str] = None    # series key: absolute long stop price
+    stop_key_short: Optional[str] = None   # series key: absolute short stop price
     tp_r_multiple: Optional[float] = None  # take-profit as multiple of risk (R)
     target_key_long: Optional[str] = None   # dynamic exit level for longs
     target_key_short: Optional[str] = None  # dynamic exit level for shorts
@@ -66,7 +66,7 @@ class Strategy:
         return self.stop_key_long if side == Side.LONG else self.stop_key_short
 
     def entry(self, series: Series, i: int) -> Optional[Side]:
-        """Signal on closed bar i, or None. Pure function of bars <= i."""
+        """Signal on closed bar ``i``, or None. Pure function of bars <= i."""
         if i < self.warmup_bars:
             return None  # warm-up: EMA50 / channels not trustworthy yet
         if self.kind == "trend_donchian":
@@ -127,7 +127,7 @@ class Strategy:
         return None
 
     def should_exit(self, series: Series, i: int, side: Side) -> bool:
-        """Dynamic (non-bracket) exit on closed bar i."""
+        """Dynamic (non-bracket) exit on closed bar ``i``."""
         if self.kind == "trend_donchian":
             # Trailing exit: close back through the opposite 10-bar channel.
             close = series["closes"][i]
@@ -139,14 +139,14 @@ class Strategy:
         if self.exit_style is ExitStyle.BRACKET:
             return False
         v = series[self.source][i]
-        if v is None or self.revert_level is None:
+        if v is None:
             return False
         if side == Side.LONG:
             return v >= self.revert_level
         return v <= self.revert_level
 
     @property
-    def pair(self) -> tuple:
+    def pair(self) -> tuple[str, str]:
         return (self.asset, self.timeframe)
 
 
@@ -215,7 +215,7 @@ def _trend_strategies() -> List[Strategy]:
             id=f"{asset.lower()}_trend_donchian_4h",
             name="趨勢・Donchian突破", asset=asset, timeframe="4h",
             source="trend_strength_atr", long_below=None, short_above=None,
-            adx_max=999.0, sl_atr=2.0, exit_style=ExitStyle.REVERT,
+            adx_max=999.0, exit_style=ExitStyle.REVERT, sl_atr=2.0,
             # REVERT-style dynamic exit = opposite 10-bar trailing channel;
             # tp_atr is only a far cap (6xATR = 3R) so payoff stays > 1.
             tp_atr=6.0, mean_price_key="ema50", backtest_win_rate=0.0,
@@ -231,11 +231,11 @@ def _trend_strategies() -> List[Strategy]:
             id=f"{asset.lower()}_trend_ema_pullback_4h",
             name="趨勢・EMA回踩", asset=asset, timeframe="4h",
             source="trend_strength_atr", long_below=None, short_above=None,
-            adx_max=999.0,
+            adx_max=999.0, exit_style=ExitStyle.BRACKET,
             # sl_atr/tp_atr are nominal R units (1R stop, 2R target) for the
             # breakeven maths; the real stop price comes from stop_key_* and
             # the real target is tp_r_multiple x actual risk (trading.py).
-            sl_atr=1.0, exit_style=ExitStyle.BRACKET, tp_atr=2.0,
+            sl_atr=1.0, tp_atr=2.0,
             mean_price_key="ema20", backtest_win_rate=0.0,
             description=(
                 "趨勢跟隨：EMA20與EMA50定方向，價格回踩EMA20不破趨勢、"
@@ -250,46 +250,46 @@ def _trend_strategies() -> List[Strategy]:
 
 STRATEGIES: List[Strategy] = [
     Strategy(
-        id="vwap_bracket_eth", name="VWAP偏離回歸（固定停利）",
+        id="vwap_bracket_eth", name="VWAP均值回歸（區間單）",
         asset="ETH", timeframe="4h", source="vwap_z",
         long_below=-2.0, short_above=2.0, adx_max=25.0,
-        sl_atr=1.5, exit_style=ExitStyle.BRACKET, tp_atr=0.75,
-        backtest_win_rate=70.4,
-        description="價格偏離 VWAP(20) 約2個標準差後逆勢進場；停利0.75×ATR／停損1.5×ATR。",
+        exit_style=ExitStyle.BRACKET, sl_atr=1.5, tp_atr=0.75,
+        backtest_win_rate=78.4,
+        description="ETH 價格偏離 VWAP(20) 約2個標準差、且在盤整區間（ADX<25）時逆勢進場，賭價格拉回 VWAP；固定停利停損。",
     ),
     Strategy(
-        id="rsi2_bracket_eth", name="RSI-2 均值回歸（固定停利）",
+        id="rsi2_bracket_eth", name="RSI-2 超賣反彈（區間單）",
         asset="ETH", timeframe="4h", source="rsi2",
         long_below=10.0, short_above=90.0, adx_max=25.0,
-        sl_atr=1.5, exit_style=ExitStyle.BRACKET, tp_atr=0.75,
+        exit_style=ExitStyle.BRACKET, sl_atr=1.5, tp_atr=0.75,
         backtest_win_rate=72.3,
-        description="RSI(2) 低於10／高於90時逆勢進場；停利0.75×ATR／停損1.5×ATR。",
+        description="ETH 的 RSI(2) 跌破10（超賣）或衝破90（超買）、且在盤整區間時逆勢進場，賭短線反彈；固定停利停損。",
     ),
     Strategy(
-        id="vwap_revert_eth", name="VWAP偏離回歸（回到VWAP出場）",
+        id="vwap_revert_eth", name="VWAP均值回歸（回歸單）",
         asset="ETH", timeframe="4h", source="vwap_z",
         long_below=-2.0, short_above=2.0, adx_max=25.0,
-        sl_atr=2.0, exit_style=ExitStyle.REVERT, tp_atr=None,
+        exit_style=ExitStyle.REVERT, sl_atr=2.0, tp_atr=None,
         revert_level=0.0, mean_price_key="vwap",
         backtest_win_rate=70.0,
-        description="價格偏離 VWAP(20) 約2個標準差後逆勢進場；回到VWAP出場；硬停損2×ATR。",
+        description="ETH 價格偏離 VWAP(20) 約2個標準差、且在盤整區間時逆勢進場；價格回到 VWAP 就出場（不設固定停利）。",
     ),
     Strategy(
-        id="stoch_bracket_eth", name="隨機指標均值回歸（固定停利）",
+        id="stoch_bracket_eth", name="隨機指標均值回歸（區間單）",
         asset="ETH", timeframe="4h", source="stoch_k",
         long_below=20.0, short_above=80.0, adx_max=25.0,
-        sl_atr=2.0, exit_style=ExitStyle.BRACKET, tp_atr=0.75,
+        exit_style=ExitStyle.BRACKET, sl_atr=2.0, tp_atr=0.75,
         backtest_win_rate=75.9,
-        description="隨機指標 %K(14) 低於20／高於80時逆勢進場；停利0.75×ATR／停損2×ATR。",
+        description="ETH 隨機指標 %K(14) 跌破20或衝破80、且在盤整區間時逆勢進場，賭價格反轉；固定停利停損。",
     ),
     Strategy(
-        id="zscore_revert_btc", name="Z值偏離回歸（回到均線出場）",
+        id="zscore_revert_btc", name="Z值均值回歸（回歸單）",
         asset="BTC", timeframe="4h", source="zscore",
         long_below=-1.5, short_above=1.5, adx_max=25.0,
-        sl_atr=3.0, exit_style=ExitStyle.REVERT, tp_atr=None,
+        exit_style=ExitStyle.REVERT, sl_atr=3.0, tp_atr=None,
         revert_level=0.0, mean_price_key="sma20",
         backtest_win_rate=65.1,
-        description="BTC價格偏離 SMA(20) ±1.5個標準差後逆勢進場；回到均線出場；硬停損3×ATR。",
+        description="BTC 價格偏離 SMA(20) 達1.5個標準差、且在盤整區間時逆勢進場；價格回到均線就出場（不設固定停利）。",
     ),
 ] + _trend_strategies()
 
@@ -300,15 +300,14 @@ def strategies_for(asset: str, timeframe: str) -> List[Strategy]:
     return [s for s in STRATEGIES if s.asset == asset and s.timeframe == timeframe]
 
 
-def active_pairs() -> List[tuple]:
+def active_pairs() -> List[tuple[str, str]]:
     """Distinct (asset, timeframe) pairs the engine must fetch candles for."""
-    seen: List[tuple] = []
+    seen: List[tuple[str, str]] = []
     for s in STRATEGIES:
-        key = (s.asset, s.timeframe)
-        if key not in seen:
-            seen.append(key)
+        if s.pair not in seen:
+            seen.append(s.pair)
     return seen
 
 
 __all__ = ["Strategy", "STRATEGIES", "STRATEGY_BY_ID", "compute_series",
-           "strategies_for", "active_pairs", "Series"]
+           "strategies_for", "active_pairs"]
