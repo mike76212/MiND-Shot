@@ -11,8 +11,8 @@ from mind_shot.strategies import (
 
 
 class TestRegistry(unittest.TestCase):
-    def test_exactly_five_strategies(self):
-        self.assertEqual(len(STRATEGIES), 5)
+    def test_exactly_nine_strategies(self):
+        self.assertEqual(len(STRATEGIES), 9)
 
     def test_unique_ids(self):
         ids = [s.id for s in STRATEGIES]
@@ -21,15 +21,15 @@ class TestRegistry(unittest.TestCase):
     def test_pairs(self):
         self.assertIn(("ETH", "4h"), active_pairs())
         self.assertIn(("BTC", "4h"), active_pairs())
-        self.assertEqual(len(strategies_for("ETH", "4h")), 4)
-        self.assertEqual(len(strategies_for("BTC", "4h")), 1)
+        self.assertEqual(len(strategies_for("ETH", "4h")), 6)
+        self.assertEqual(len(strategies_for("BTC", "4h")), 3)
 
     def test_bracket_strategies_have_tp(self):
         for s in STRATEGIES:
             if s.exit_style is ExitStyle.BRACKET:
                 self.assertIsNotNone(s.tp_atr)
             else:
-                self.assertIsNone(s.tp_atr)
+                self.assertTrue(s.tp_atr is None or s.is_trend)  # Donchian 遠端停利封頂
                 self.assertIsNotNone(s.mean_price_key)
 
 
