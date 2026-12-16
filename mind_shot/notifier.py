@@ -137,7 +137,6 @@ def entry_alert(trade: Trade, strategy: Strategy, ml_conf: float, adx: float | N
         lines += [
             _RULE,
             f"💰 <b>倉位</b>   ${margin:.0f} 保證金 → ${notional:.0f} 名義價值  ({config.ALLOC_PCT:.0f}% · {lev}×)",
-            f"📊 <b>若命中</b>   🎯 +${tp_usd:.2f} (+{tp_acct:.1f}%)    🛡 −${sl_usd:.2f} (−{sl_acct:.1f}%)",
         ]
     else:
         anchor = "VWAP" if strategy.mean_price_key == "vwap" else "均值"
