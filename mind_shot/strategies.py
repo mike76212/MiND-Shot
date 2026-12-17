@@ -1,10 +1,12 @@
 """
 Strategy definitions — the single source of truth for the whole engine.
 
-Five mean-reversion strategies, reverse-engineered from the Top-5 playbook
-(a 1,620-config sweep on BTC/ETH 4h). Each one fades an extreme back toward
-the mean *only while the market is ranging* (ADX(14) < 25). Entry signals are
-computed on a CLOSED bar; execution is the next bar's open (see trading.py).
+Mean-reversion strategies, reverse-engineered from the Top-5 playbook
+(a 1,620-config sweep on BTC/ETH 4h). Each enabled one fades an extreme back
+toward the mean *only while the market is ranging* (ADX(14) < 20). The RSI-2
+and Stochastic bracket strategies are disabled for new entries (their state and
+journal are retained, and any already-open trade is still managed to exit).
+Entry signals are computed on a CLOSED bar; execution is the next bar's open (see trading.py).
 
 Four trend-following strategies run alongside them (Donchian breakout and
 EMA pullback, each on BTC and ETH, 4h, both directions). They share the
@@ -52,6 +54,7 @@ class Strategy:
     tp_r_multiple: Optional[float] = None  # take-profit as multiple of risk (R)
     target_key_long: Optional[str] = None   # dynamic exit level for longs
     target_key_short: Optional[str] = None  # dynamic exit level for shorts
+    enabled: bool = True             # False = no new entries; exits still managed
 
     @property
     def is_trend(self) -> bool:
@@ -67,8 +70,8 @@ class Strategy:
 
     def entry(self, series: Series, i: int) -> Optional[Side]:
         """Signal on closed bar ``i``, or None. Pure function of bars <= i."""
-        if i < self.warmup_bars:
-            return None  # warm-up: EMA50 / channels not trustworthy yet
+        if not self.enabled or i < self.warmup_bars:
+            return None  # disabled, or warm-up: EMA50 / channels not trustworthy yet
         if self.kind == "trend_donchian":
             return self._donchian_entry(series, i)
         if self.kind == "trend_ema_pullback":
@@ -252,44 +255,44 @@ STRATEGIES: List[Strategy] = [
     Strategy(
         id="vwap_bracket_eth", name="VWAP均值回歸（區間單）",
         asset="ETH", timeframe="4h", source="vwap_z",
-        long_below=-2.0, short_above=2.0, adx_max=25.0,
+        long_below=-2.0, short_above=2.0, adx_max=20.0,
         exit_style=ExitStyle.BRACKET, sl_atr=1.5, tp_atr=0.75,
         backtest_win_rate=78.4,
-        description="ETH 價格偏離 VWAP(20) 約2個標準差、且在盤整區間（ADX<25）時逆勢進場，賭價格拉回 VWAP；固定停利停損。",
+        description="ETH 價格偏離 VWAP(20) 約2個標準差、且在盤整區間（ADX<20）時逆勢進場，賭價格拉回 VWAP；固定停利停損。",
     ),
     Strategy(
         id="rsi2_bracket_eth", name="RSI-2 超賣反彈（區間單）",
         asset="ETH", timeframe="4h", source="rsi2",
-        long_below=10.0, short_above=90.0, adx_max=25.0,
+        long_below=10.0, short_above=90.0, adx_max=20.0,
         exit_style=ExitStyle.BRACKET, sl_atr=1.5, tp_atr=0.75,
-        backtest_win_rate=72.3,
-        description="ETH 的 RSI(2) 跌破10（超賣）或衝破90（超買）、且在盤整區間時逆勢進場，賭短線反彈；固定停利停損。",
+        backtest_win_rate=72.3, enabled=False,
+        description="（已停用新進場）ETH 的 RSI(2) 跌破10（超賣）或衝破90（超買）、且在盤整區間時逆勢進場，賭短線反彈；固定停利停損。",
     ),
     Strategy(
         id="vwap_revert_eth", name="VWAP均值回歸（回歸單）",
         asset="ETH", timeframe="4h", source="vwap_z",
-        long_below=-2.0, short_above=2.0, adx_max=25.0,
+        long_below=-2.0, short_above=2.0, adx_max=20.0,
         exit_style=ExitStyle.REVERT, sl_atr=2.0, tp_atr=None,
         revert_level=0.0, mean_price_key="vwap",
         backtest_win_rate=70.0,
-        description="ETH 價格偏離 VWAP(20) 約2個標準差、且在盤整區間時逆勢進場；價格回到 VWAP 就出場（不設固定停利）。",
+        description="ETH 價格偏離 VWAP(20) 約2個標準差、且在盤整區間（ADX<20）時逆勢進場；價格回到 VWAP 就出場（不設固定停利）。",
     ),
     Strategy(
         id="stoch_bracket_eth", name="隨機指標均值回歸（區間單）",
         asset="ETH", timeframe="4h", source="stoch_k",
-        long_below=20.0, short_above=80.0, adx_max=25.0,
+        long_below=20.0, short_above=80.0, adx_max=20.0,
         exit_style=ExitStyle.BRACKET, sl_atr=2.0, tp_atr=0.75,
-        backtest_win_rate=75.9,
-        description="ETH 隨機指標 %K(14) 跌破20或衝破80、且在盤整區間時逆勢進場，賭價格反轉；固定停利停損。",
+        backtest_win_rate=75.9, enabled=False,
+        description="（已停用新進場）ETH 隨機指標 %K(14) 跌破20或衝破80、且在盤整區間時逆勢進場，賭價格反轉；固定停利停損。",
     ),
     Strategy(
         id="zscore_revert_btc", name="Z值均值回歸（回歸單）",
         asset="BTC", timeframe="4h", source="zscore",
-        long_below=-1.5, short_above=1.5, adx_max=25.0,
+        long_below=-1.5, short_above=1.5, adx_max=20.0,
         exit_style=ExitStyle.REVERT, sl_atr=3.0, tp_atr=None,
         revert_level=0.0, mean_price_key="sma20",
         backtest_win_rate=65.1,
-        description="BTC 價格偏離 SMA(20) 達1.5個標準差、且在盤整區間時逆勢進場；價格回到均線就出場（不設固定停利）。",
+        description="BTC 價格偏離 SMA(20) 達1.5個標準差、且在盤整區間（ADX<20）時逆勢進場；價格回到均線就出場（不設固定停利）。",
     ),
 ] + _trend_strategies()
 

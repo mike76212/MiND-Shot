@@ -44,6 +44,7 @@ def empty_global_state() -> Dict[str, Any]:
         "journal": [],
         "account_size": config.ACCOUNT_USD,
         "sl_cooldowns": {},
+        "asset_sl_cooldowns": {},  # asset -> epoch seconds of last SL (8h gate)
         "last_weekly_summary": None,
         "ml_shared": empty_shared(),      # cross-strategy pooled context memory
     }
