@@ -72,6 +72,7 @@ DEFAULT_RISK = {
     "daily_loss_limit_r": -3.0,
     "max_concurrent_trades": 4,
     "cooldown_minutes_after_sl": 240,
+    "asset_cooldown_minutes_after_sl": 480,  # 8h, across strategies on same asset
     "funding_pause_threshold": 0.05,
     "risk_per_trade_pct": ALLOC_PCT,
     "paper_mode": False,

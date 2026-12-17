@@ -1,7 +1,7 @@
 """
 In-repo backtest — the engine's self-validation.
 
-Runs each of the five validated mean-reversion strategies (trend strategies are 未回測 and excluded) over real Binance 4h history in the user's exact
+Runs the five original playbook mean-reversion strategies (trend strategies are 未回測 and excluded) over real Binance 4h history in the user's exact
 account model ($100 wallet, 10x leverage, 15% of wallet per trade, cross margin,
 0.10% round-trip fee, no look-ahead, intrabar stop-fills-first) and checks that
 the *live* indicator/strategy code reproduces the playbook win rates. Run with:
@@ -9,10 +9,17 @@ the *live* indicator/strategy code reproduces the playbook win rates. Run with:
     python -m mind_shot.backtest
 
 Used both as a CLI and by the CI workflow as a living regression test of the edge.
+
+NOTE: this is a regression test of the indicator/strategy code against the
+original playbook configuration (ADX < 25, all five strategies enabled). The
+live conservative configuration (ADX < 20, RSI-2/Stochastic disabled, one trade
+per asset, 8h asset cool-down) intentionally differs and is NOT what this
+fixture validation measures; do not read a PASS here as live-config proof.
 """
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 import math
 import os
 from dataclasses import dataclass
@@ -199,13 +206,16 @@ def _load_fixture(asset: str) -> List[Candle]:
 
 
 def run(verbose: bool = True) -> List[BacktestResult]:
-    """Replay the five strategies over the committed playbook fixtures and report."""
+    """Replay the five playbook strategies over the committed playbook fixtures and report."""
     data = {asset: _load_fixture(asset) for asset in {s.asset for s in STRATEGIES}}
     results: List[BacktestResult] = []
     for strat in [s for s in STRATEGIES if s.backtest_win_rate]:  # 未回測趨勢策略不納入驗證門檻
         candles = data[strat.asset]
         series = compute_series(candles)
-        results.append(simulate(candles, strat, series, test_start_s=PLAYBOOK_TEST_START_S))
+        # Original playbook configuration for regression purposes only (see
+        # module docstring): live trading uses ADX < 20 and two disabled ids.
+        playbook = replace(strat, enabled=True, adx_max=25.0)
+        results.append(simulate(candles, playbook, series, test_start_s=PLAYBOOK_TEST_START_S))
     if verbose:
         _print_report(results)
     return results

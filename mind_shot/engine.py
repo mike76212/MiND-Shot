@@ -18,8 +18,9 @@ Pipeline (order matters and is deliberate):
      webhook consumers keep working unchanged.
 
 Risk gates enforced at entry (first blocking reason wins):
-  daily loss limit · max concurrent trades · post-SL cool-down ·
-  funding-pause threshold (new in v2 — previously documented but never enforced).
+  daily loss limit · one open trade per asset · max concurrent trades ·
+  post-SL cool-downs (per strategy, plus 8h per asset across strategies) ·
+  funding-pause threshold.
 """
 from __future__ import annotations
 
@@ -59,14 +60,35 @@ def _risk_block(
     state: Dict[str, Any],
     gs: Dict[str, Any],
     funding: Optional[float] = None,
+    now_ts: Optional[float] = None,
 ) -> Optional[str]:
     """Return a human-readable reason to suppress a fresh entry, or ``None``.
 
-    Order: daily loss limit → concurrency cap → post-SL cool-down → funding pause.
+    Order: daily loss limit → one open trade per asset → concurrency cap →
+    per-asset SL cool-down → per-strategy SL cool-down → funding pause.
+    Strategies are processed sequentially in registry order, and a trade opened
+    earlier in the same poll is already in ``state``, so same-poll signals on
+    one asset deterministically open only the first.
     """
+    if not strategy.enabled:
+        return f"{strategy.id} disabled for new entries"
     today_r = intelligence.aggregate_periods(gs["daily_r"])["today"]
     if today_r <= gs.get("daily_loss_limit_r", -3.0):
         return f"daily loss limit ({today_r:.2f}R)"
+
+    # One open trade per asset, either direction: same-direction duplicates
+    # stack the same bet, opposite directions net out in one-way demo mode.
+    for other_id, entry in state.items():
+        if other_id in (GLOBAL_KEY, strategy.id) or not isinstance(entry, dict):
+            continue
+        active = entry.get("active_trade")
+        if not active:
+            continue
+        asset = active.get("asset") if isinstance(active, dict) else getattr(active, "asset", None)
+        side = active.get("side") if isinstance(active, dict) else getattr(active, "side", None)
+        if asset == strategy.asset:
+            return (f"{strategy.asset} already has an open trade "
+                    f"({other_id} {side}); one trade per asset")
 
     open_count = sum(
         1 for k, v in state.items()
@@ -76,10 +98,19 @@ def _risk_block(
     if open_count >= max_open:
         return f"{open_count} trades open (max {max_open})"
 
+    now = datetime.now(tz=timezone.utc).timestamp() if now_ts is None else now_ts
+    asset_last_sl = (gs.get("asset_sl_cooldowns") or {}).get(strategy.asset, 0)
+    if asset_last_sl > 0:
+        cd_min = gs.get("asset_cooldown_minutes_after_sl", 480)
+        elapsed = (now - asset_last_sl) / 60
+        if elapsed < cd_min:
+            return (f"{strategy.asset} cool-down after SL "
+                    f"({int(cd_min - elapsed)}min left of {int(cd_min)}min)")
+
     last_sl = gs.get("sl_cooldowns", {}).get(strategy.id, 0)
     if last_sl > 0:
         cd_min = gs.get("cooldown_minutes_after_sl", 240)
-        elapsed = (datetime.now(tz=timezone.utc).timestamp() - last_sl) / 60
+        elapsed = (now - last_sl) / 60
         if elapsed < cd_min:
             return f"cool-down after SL ({int(cd_min - elapsed)}min left)"
 
@@ -102,6 +133,11 @@ def _record_close(gs: Dict[str, Any], trade: Trade, info: Dict[str, Any]) -> Non
         gs["cur_win_streak"] = 0
         gs["max_loss_streak"] = max(gs["max_loss_streak"], gs["cur_loss_streak"])
         gs.setdefault("sl_cooldowns", {})[trade.strategy_id] = datetime.now(tz=timezone.utc).timestamp()
+    if info.get("kind") == "sl":
+        # 8h per-asset gate across strategies (persisted; old state heals via
+        # ensure_global / setdefault here).
+        gs.setdefault("asset_sl_cooldowns", {})[trade.asset] = \
+            datetime.now(tz=timezone.utc).timestamp()
     intelligence.update_period_stats(gs["daily_r"], trade.opened_bar, info["pnl_r"])
     intelligence.update_heatmap(gs["heatmap"], trade.opened_bar, won)
     gs["journal"].append({
@@ -377,6 +413,8 @@ def _build_blob(results, ml_summary, market_ctx, whale_ctx, strat_stats, verdict
             "risk_per_trade_pct": gs.get("risk_per_trade_pct"),
             "paper_mode": gs.get("paper_mode"),
             "sl_cooldowns": gs.get("sl_cooldowns", {}),
+            "asset_cooldown_minutes_after_sl": gs.get("asset_cooldown_minutes_after_sl", 480),
+            "asset_sl_cooldowns": gs.get("asset_sl_cooldowns", {}),
         },
         "periods": intelligence.aggregate_periods(gs["daily_r"]),
         "streaks": {
@@ -390,7 +428,8 @@ def _build_blob(results, ml_summary, market_ctx, whale_ctx, strat_stats, verdict
         "leverage": config.LEVERAGE,
         "strategies": [
             {"id": s.id, "name": s.name, "asset": s.asset, "tf": s.timeframe,
-             "backtest_win_rate": s.backtest_win_rate, "description": s.description}
+             "backtest_win_rate": s.backtest_win_rate, "description": s.description,
+             "enabled": s.enabled}
             for s in STRATEGIES
         ],
     }
