@@ -41,6 +41,11 @@ class Trade:
     live_pnl_pct: float = 0.0
     live_pnl_leveraged: float = 0.0
     duration_sec: int = 0
+    # Daily-filter shadow log (trend trades only; None = not recorded,
+    # e.g. mean-reversion or trades opened before the shadow log existed).
+    # Record-only: these fields never influence entry/exit/order logic.
+    shadow_daily_direction: Optional[str] = None   # bullish|bearish|neutral|unknown
+    shadow_daily_filter: Optional[str] = None      # pass|blocked|unknown
 
     # ── serialisation (state.json round-trips through plain dicts) ──
     def to_dict(self) -> Dict[str, Any]:

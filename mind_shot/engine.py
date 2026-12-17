@@ -31,7 +31,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import config, context, demo, intelligence, market, ml, notifier, whale
+from . import config, context, demo, intelligence, market, ml, notifier, shadow, whale
 from .market import TF_MIN
 from .models import C, T
 from .state import (
@@ -140,11 +140,19 @@ def _record_close(gs: Dict[str, Any], trade: Trade, info: Dict[str, Any]) -> Non
             datetime.now(tz=timezone.utc).timestamp()
     intelligence.update_period_stats(gs["daily_r"], trade.opened_bar, info["pnl_r"])
     intelligence.update_heatmap(gs["heatmap"], trade.opened_bar, won)
-    gs["journal"].append({
+    entry = {
         "strategy": trade.strategy_id, "asset": trade.asset, "tf": trade.tf, "side": trade.side,
         "entry": trade.entry, "exit": info["exit_price"], "kind": info["kind"],
         "pnl_r": info["pnl_r"], "won": won, "opened_at": trade.opened_bar, "closed_at": trade.last_bar,
-    })
+    }
+    # Daily-filter shadow log: trend trades carry the entry-time daily
+    # direction + would-be filter verdict so the weekly report can compare
+    # pass vs would-be-blocked expectancy. Absent on mean-reversion trades
+    # and on trades opened before the shadow log existed.
+    if getattr(trade, "shadow_daily_direction", None) is not None:
+        entry["shadow_daily_direction"] = trade.shadow_daily_direction
+        entry["shadow_daily_filter"] = trade.shadow_daily_filter
+    gs["journal"].append(entry)
     if len(gs["journal"]) > config.JOURNAL_CAP:
         gs["journal"] = gs["journal"][-config.JOURNAL_CAP:]
 
@@ -216,6 +224,7 @@ def _maybe_enter(
     res: Dict[str, Any],
     trained_model: Optional[Dict[str, Any]],
     funding: Optional[float],
+    daily_direction: str = "unknown",
 ) -> None:
     """Evaluate the last CLOSED bar for a fresh signal, behind every gate."""
     confirm_idx = len(candles) - 2
@@ -243,6 +252,15 @@ def _maybe_enter(
     else:
         trade = open_trade(strategy, candles, confirm_idx, series, snap)
         if trade is not None:
+            if strategy.is_trend:
+                # Shadow log only — tagging must never block the trade.
+                try:
+                    trade.shadow_daily_direction = daily_direction
+                    trade.shadow_daily_filter = shadow.filter_verdict(
+                        trade.side, daily_direction)
+                except Exception:  # noqa: BLE001 — record-only, degrade to unknown
+                    trade.shadow_daily_direction = "unknown"
+                    trade.shadow_daily_filter = "unknown"
             st["active_trade"] = trade.to_dict()
             res["active_trade"] = st["active_trade"]
             breakeven = ml.breakeven_p(strategy.id)
@@ -268,6 +286,7 @@ def process_strategy(
     ml_summary: Dict[str, Any],
     trained_model: Optional[Dict[str, Any]] = None,
     funding: Optional[float] = None,
+    daily_direction: str = "unknown",
 ) -> None:
     st = ensure_strategy(state, strategy.id)
     res = _base_result(strategy, candles)
@@ -280,7 +299,8 @@ def process_strategy(
 
     fresh_bar = confirm_idx >= WARMUP_BARS and candles[confirm_idx][T] > st["last_signal_bar"]
     if st["active_trade"] is None and fresh_bar:
-        _maybe_enter(strategy, st, candles, series, state, gs, res, trained_model, funding)
+        _maybe_enter(strategy, st, candles, series, state, gs, res, trained_model, funding,
+                     daily_direction=daily_direction)
 
     mlst = st["ml"]
     if mlst.get("total_trades", 0) > 0:
@@ -308,6 +328,23 @@ def _fetch_pairs(pairs: List[Pair]) -> Tuple[Dict[Pair, List], Dict[Pair, Dict]]
     return pair_candles, pair_series
 
 
+def _fetch_daily_directions() -> Dict[str, str]:
+    """Best-effort daily direction per asset for the shadow log.
+
+    A failed/short daily fetch degrades to "unknown" — it must never
+    block signals or orders (the shadow log is record-only).
+    """
+    directions: Dict[str, str] = {}
+    for asset in sorted({s.asset for s in STRATEGIES if s.is_trend}):
+        try:
+            directions[asset] = shadow.daily_direction(
+                market.fetch_klines(asset, "1d", limit=KLINE_LIMIT))
+        except Exception as err:  # noqa: BLE001 — shadow data is optional
+            log.warning("daily shadow fetch %s failed (%s) — recording unknown", asset, err)
+            directions[asset] = "unknown"
+    return directions
+
+
 def run_one_poll() -> Dict[str, Any]:
     started = time.monotonic()
     state = load_state()
@@ -322,6 +359,7 @@ def run_one_poll() -> Dict[str, Any]:
         market_ctx = {}
 
     pair_candles, pair_series = _fetch_pairs(active_pairs())
+    daily_directions = _fetch_daily_directions()
 
     results: List[Dict[str, Any]] = []
     ml_summary: Dict[str, Any] = {}
@@ -335,7 +373,8 @@ def run_one_poll() -> Dict[str, Any]:
         funding = market_ctx.get(f"{strategy.asset.lower()}_funding")
         try:
             process_strategy(strategy, candles, series, state, gs, results, ml_summary,
-                             trained_model, funding)
+                             trained_model, funding,
+                             daily_direction=daily_directions.get(strategy.asset, "unknown"))
         except Exception as err:  # noqa: BLE001 — one bad strategy must not sink the poll
             log.exception("strategy %s errored: %s", strategy.id, err)
 
