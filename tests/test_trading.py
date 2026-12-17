@@ -10,7 +10,7 @@ class TestOpenTrade(unittest.TestCase):
         strat = STRATEGY_BY_ID["vwap_bracket_eth"]  # sl 1.5×ATR, tp 0.75×ATR
         # Signal on closed bar 1; fill at the OPEN of bar 2 (= 100).
         candles = [(0, 100, 100, 100, 100, 1), (1, 100, 100, 100, 100, 1), (2, 100, 100, 100, 100, 1)]
-        series = {"adx": [None, 20.0, 20.0], "vwap_z": [None, -2.5, -2.5], "atr": [None, 10.0, 10.0]}
+        series = {"adx": [None, 19.0, 19.0], "vwap_z": [None, -2.5, -2.5], "atr": [None, 10.0, 10.0]}
         trade = open_trade(strat, candles, 1, series, {"vol_b": 1})
         self.assertIsNotNone(trade)
         self.assertEqual(trade.side, "long")
@@ -21,7 +21,7 @@ class TestOpenTrade(unittest.TestCase):
     def test_revert_has_no_tp_and_sets_target(self):
         strat = STRATEGY_BY_ID["zscore_revert_btc"]   # sl 3×ATR, exit at mean
         candles = [(0, 100, 100, 100, 100, 1), (1, 100, 100, 100, 100, 1), (2, 100, 100, 100, 100, 1)]
-        series = {"adx": [None, 20.0, 20.0], "zscore": [None, -2.0, -2.0],
+        series = {"adx": [None, 19.0, 19.0], "zscore": [None, -2.0, -2.0],
                   "atr": [None, 5.0, 5.0], "sma20": [None, 110.0, 110.0]}
         trade = open_trade(strat, candles, 1, series, {})
         self.assertIsNotNone(trade)
@@ -99,7 +99,7 @@ class TestFormingBar(unittest.TestCase):
         candles = [(0, 100, 100, 100, 100, 1),
                    (1, 100, 103, 99, 101, 1),    # closed; z still extended → no exit
                    (2, 101, 106, 101, 105, 1)]   # FORMING; z reverted but bar not final
-        series = {"adx": [None, 20.0, 20.0], "zscore": [None, -1.5, 0.5],
+        series = {"adx": [None, 19.0, 19.0], "zscore": [None, -1.5, 0.5],
                   "sma20": [None, 104.0, 104.0]}
         events, closed, info = manage_trade(trade, strat, candles, series)
         self.assertFalse(closed, "signal exits must wait for the bar to close")
@@ -113,7 +113,7 @@ class TestManageRevert(unittest.TestCase):
         candles = [(0, 100, 100, 100, 100, 1),
                    (1, 100, 106, 99, 105, 1),    # closed; not stopped; z reverts >= 0
                    (2, 105, 105, 105, 105, 1)]   # forming
-        series = {"adx": [None, 20.0, 20.0], "zscore": [None, 0.2, 0.3],
+        series = {"adx": [None, 19.0, 19.0], "zscore": [None, 0.2, 0.3],
                   "sma20": [None, 104.0, 104.0]}
         events, closed, info = manage_trade(trade, self.strat, candles, series)
         self.assertTrue(closed)
@@ -125,7 +125,7 @@ class TestManageRevert(unittest.TestCase):
         candles = [(0, 100, 100, 100, 100, 1),
                    (1, 100, 101, 80, 84, 1),     # closed; low 80 <= sl 85
                    (2, 84, 84, 84, 84, 1)]       # forming
-        series = {"adx": [None, 20.0, 20.0], "zscore": [None, -1.5, -1.5], "sma20": [None, 104.0, 104.0]}
+        series = {"adx": [None, 19.0, 19.0], "zscore": [None, -1.5, -1.5], "sma20": [None, 104.0, 104.0]}
         events, closed, info = manage_trade(trade, self.strat, candles, series)
         self.assertTrue(closed)
         self.assertEqual(events[0]["type"], "sl")
