@@ -46,6 +46,8 @@ class Trade:
     # Record-only: these fields never influence entry/exit/order logic.
     shadow_daily_direction: Optional[str] = None   # bullish|bearish|neutral|unknown
     shadow_daily_filter: Optional[str] = None      # pass|blocked|unknown
+    shadow_snr: Optional[float] = None
+    shadow_snr_band: Optional[str] = None
 
     # ── serialisation (state.json round-trips through plain dicts) ──
     def to_dict(self) -> Dict[str, Any]:
