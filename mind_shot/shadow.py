@@ -62,4 +62,32 @@ def filter_verdict(side: str, direction: str) -> str:
     return "blocked"
 
 
-__all__ = ["daily_direction", "filter_verdict", "MIN_CLOSED_DAILY_BARS"]
+# ── SNR path-efficiency shadow log (Adaptive SNR & S/R Pro teardown) ──
+SNR_BARS = 20
+SNR_SMOOTH_MIN = 0.70
+SNR_FLOW_MIN = 0.40
+
+
+def snr_efficiency(candles: Optional[Sequence[Candle]],
+                   confirm_idx: Optional[int] = None):
+   if not candles:
+       return None, "unknown"
+   end = len(candles) - 1 if confirm_idx is None else confirm_idx + 1
+   closes = [c[C] for c in candles[:end]][-SNR_BARS:]
+   if len(closes) < SNR_BARS:
+       return None, "unknown"
+   path = sum(abs(b - a) for a, b in zip(closes, closes[1:]))
+   if path <= 0:
+       return None, "unknown"
+   value = abs(closes[-1] - closes[0]) / path
+   if value >= SNR_SMOOTH_MIN:
+       band = "smooth"
+   elif value >= SNR_FLOW_MIN:
+       band = "flow"
+   else:
+       band = "noise"
+   return round(value, 4), band
+
+
+__all__ = ["daily_direction", "filter_verdict", "MIN_CLOSED_DAILY_BARS",
+           "snr_efficiency", "SNR_BARS", "SNR_SMOOTH_MIN", "SNR_FLOW_MIN"]
