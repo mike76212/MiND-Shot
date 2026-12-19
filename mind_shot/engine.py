@@ -152,6 +152,9 @@ def _record_close(gs: Dict[str, Any], trade: Trade, info: Dict[str, Any]) -> Non
     if getattr(trade, "shadow_daily_direction", None) is not None:
         entry["shadow_daily_direction"] = trade.shadow_daily_direction
         entry["shadow_daily_filter"] = trade.shadow_daily_filter
+    if getattr(trade, "shadow_snr_band", None) is not None:
+        entry["shadow_snr"] = trade.shadow_snr
+        entry["shadow_snr_band"] = trade.shadow_snr_band
     gs["journal"].append(entry)
     if len(gs["journal"]) > config.JOURNAL_CAP:
         gs["journal"] = gs["journal"][-config.JOURNAL_CAP:]
@@ -261,6 +264,10 @@ def _maybe_enter(
                 except Exception:  # noqa: BLE001 — record-only, degrade to unknown
                     trade.shadow_daily_direction = "unknown"
                     trade.shadow_daily_filter = "unknown"
+                try:
+                                trade.shadow_snr, trade.shadow_snr_band = shadow.snr_efficiency(candles, confirm_idx)
+                except Exception:
+                    trade.shadow_snr, trade.shadow_snr_band = None, "unknown"
             st["active_trade"] = trade.to_dict()
             res["active_trade"] = st["active_trade"]
             breakeven = ml.breakeven_p(strategy.id)
