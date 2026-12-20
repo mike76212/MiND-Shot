@@ -70,13 +70,20 @@ SNR_FLOW_MIN = 0.40
 
 def snr_efficiency(candles: Optional[Sequence[Candle]],
                    confirm_idx: Optional[int] = None):
-   if not candles:
+    """Path efficiency of the last SNR_BARS closed candles.
+
+    Returns (value, band) with band "smooth" / "flow" / "noise", or
+    (None, "unknown") when there is not enough history or the path
+    length is 0. confirm_idx=None uses the last closed candle (the
+    still-forming final candle is excluded).
+    """
+    if not candles:
        return None, "unknown"
    end = len(candles) - 1 if confirm_idx is None else confirm_idx + 1
    closes = [c[C] for c in candles[:end]][-SNR_BARS:]
    if len(closes) < SNR_BARS:
        return None, "unknown"
-   path = sum(abs(b - a) for a, b in zip(closes, closes[1:]))
+    path = sum(abs(b - a) for a, b in zip(closes, closes[1:]))
    if path <= 0:
        return None, "unknown"
    value = abs(closes[-1] - closes[0]) / path
@@ -89,5 +96,47 @@ def snr_efficiency(candles: Optional[Sequence[Candle]],
    return round(value, 4), band
 
 
+# ── TNR trend-efficiency shadow log ──
+TNR_BARS = 14
+TNR_SMOOTHING = 3
+
+
+def _tnr_at(closes, idx):
+    """TNR ending at closes[idx]; None when the path denominator is 0."""
+    path = sum(abs(closes[i] - closes[i - 1])
+               for i in range(idx - TNR_BARS + 1, idx + 1))
+    if path == 0:
+        return None
+    return min(1.0, abs(closes[idx] - closes[idx - TNR_BARS]) / path)
+
+
+def tnr_efficiency(candles: Optional[Sequence[Candle]],
+                   confirm_idx: Optional[int] = None):
+    """Trend efficiency over the last TNR_BARS bars, with accel/decel state.
+
+    TNR = min(1.0, |close - close[TNR_BARS ago]| / sum of
+    |close - close[1 ago]| over TNR_BARS bars). The state is "accel"
+    when the latest TNR is above its TNR_SMOOTHING-bar SMA, otherwise
+    "decel". Needs TNR_BARS + TNR_SMOOTHING closed candles (17 with
+    the defaults); returns (None, "unknown") when there is not enough
+    history or a path denominator is 0. confirm_idx=None uses the
+    last closed candle (the still-forming final candle is excluded).
+    """
+    if not candles:
+        return None, "unknown"
+    end = len(candles) - 1 if confirm_idx is None else confirm_idx + 1
+    closes = [c[C] for c in candles[:end]]
+    if len(closes) < TNR_BARS + TNR_SMOOTHING:
+        return None, "unknown"
+    values = [_tnr_at(closes, len(closes) - TNR_SMOOTHING + i)
+              for i in range(TNR_SMOOTHING)]
+    if any(value is None for value in values):
+        return None, "unknown"
+    value = values[-1]
+    state = "accel" if value > sum(values) / TNR_SMOOTHING else "decel"
+    return round(value, 4), state
+
+
 __all__ = ["daily_direction", "filter_verdict", "MIN_CLOSED_DAILY_BARS",
-           "snr_efficiency", "SNR_BARS", "SNR_SMOOTH_MIN", "SNR_FLOW_MIN"]
+           "snr_efficiency", "SNR_BARS", "SNR_SMOOTH_MIN", "SNR_FLOW_MIN",
+           "tnr_efficiency", "TNR_BARS", "TNR_SMOOTHING"]
