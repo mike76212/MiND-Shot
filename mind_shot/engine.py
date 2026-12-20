@@ -268,11 +268,13 @@ def _maybe_enter(
                     trade.shadow_daily_direction = "unknown"
                     trade.shadow_daily_filter = "unknown"
                 try:
-                                trade.shadow_snr, trade.shadow_snr_band = \n                        shadow.snr_efficiency(candles, confirm_idx)
+                                trade.shadow_snr, trade.shadow_snr_band = \
+                        shadow.snr_efficiency(candles, confirm_idx)
                 except Exception:  # noqa: BLE001 — record-only, degrade to unknown
                     trade.shadow_snr, trade.shadow_snr_band = None, "unknown"
                 try:
-                    trade.shadow_tnr, trade.shadow_tnr_state = \n                        shadow.tnr_efficiency(candles, confirm_idx)
+                    trade.shadow_tnr, trade.shadow_tnr_state = \
+                        shadow.tnr_efficiency(candles, confirm_idx)
                 except Exception:  # noqa: BLE001 — record-only, degrade to unknown
                     trade.shadow_tnr, trade.shadow_tnr_state = None, "unknown"
             st["active_trade"] = trade.to_dict()
