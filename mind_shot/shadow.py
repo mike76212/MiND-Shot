@@ -78,22 +78,22 @@ def snr_efficiency(candles: Optional[Sequence[Candle]],
     still-forming final candle is excluded).
     """
     if not candles:
-       return None, "unknown"
-   end = len(candles) - 1 if confirm_idx is None else confirm_idx + 1
-   closes = [c[C] for c in candles[:end]][-SNR_BARS:]
-   if len(closes) < SNR_BARS:
-       return None, "unknown"
+        return None, "unknown"
+    end = len(candles) - 1 if confirm_idx is None else confirm_idx + 1
+    closes = [c[C] for c in candles[:end]][-SNR_BARS:]
+    if len(closes) < SNR_BARS:
+        return None, "unknown"
     path = sum(abs(b - a) for a, b in zip(closes, closes[1:]))
-   if path <= 0:
-       return None, "unknown"
-   value = abs(closes[-1] - closes[0]) / path
-   if value >= SNR_SMOOTH_MIN:
-       band = "smooth"
-   elif value >= SNR_FLOW_MIN:
-       band = "flow"
-   else:
-       band = "noise"
-   return round(value, 4), band
+    if path <= 0:
+        return None, "unknown"
+    value = abs(closes[-1] - closes[0]) / path
+    if value >= SNR_SMOOTH_MIN:
+        band = "smooth"
+    elif value >= SNR_FLOW_MIN:
+        band = "flow"
+    else:
+        band = "noise"
+    return round(value, 4), band
 
 
 # ── TNR trend-efficiency shadow log ──
