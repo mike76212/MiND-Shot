@@ -83,7 +83,7 @@ def snr_efficiency(candles: Optional[Sequence[Candle]],
        closes = [c[C] for c in candles[:end]][-SNR_BARS:]
        if len(closes) < SNR_BARS:
                return None, "unknown"
-    path = sum(abs(b - a) for a, b in zip(closes, closes[1:]))
+        path = sum(abs(b - a) for a, b in zip(closes, closes[1:]))
        if path <= 0:
                return None, "unknown"
        value = abs(closes[-1] - closes[0]) / path
