@@ -31,7 +31,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import config, context, demo, intelligence, market, ml, notifier, shadow, whale
+from . import config, context, demo, intelligence, market, ml, notifier, shadow, spike_shadow, whale
 from .market import TF_MIN
 from .models import C, T
 from .state import (
@@ -361,6 +361,25 @@ def _fetch_daily_directions() -> Dict[str, str]:
     return directions
 
 
+def _shadow_spike_poll(gs: Dict[str, Any]) -> None:
+    """Record-only spike log: detect 15m spikes, backfill follow-ups.
+
+    Best-effort like the daily-direction shadow fetch — a failed fetch
+    records nothing this poll and must never block signals or orders.
+    No Telegram notification: this only accumulates data.
+    """
+    for asset in ("BTC", "ETH"):
+        try:
+            candles = market.fetch_klines(asset, "15m", limit=120)
+            event = spike_shadow.update_spike_shadow(gs, asset, candles)
+            if event is not None:
+                log.info("shadow spike recorded: %s %s 15m=%+.2f%% 60m=%+.2f%% vol=%.1fx",
+                         asset, event["direction"], event["ret_15m_pct"],
+                         event["ret_60m_pct"], event["vol_ratio"])
+        except Exception as err:  # noqa: BLE001 — shadow data is optional
+            log.warning("spike shadow fetch %s failed (%s) — skipping", asset, err)
+
+
 def run_one_poll() -> Dict[str, Any]:
     started = time.monotonic()
     state = load_state()
@@ -393,6 +412,13 @@ def run_one_poll() -> Dict[str, Any]:
                              daily_direction=daily_directions.get(strategy.asset, "unknown"))
         except Exception as err:  # noqa: BLE001 — one bad strategy must not sink the poll
             log.exception("strategy %s errored: %s", strategy.id, err)
+
+    # Spike shadow log (record-only): update before persisting so the
+    # events ride the same state commit. Best-effort; never blocks.
+    try:
+        _shadow_spike_poll(gs)
+    except Exception as err:  # noqa: BLE001 — record-only
+        log.warning("spike shadow poll failed (%s) — skipping", err)
 
     # Persist trade-lifecycle state NOW — it must never depend on the best-effort
     # enrichment below succeeding (a whale-flow hiccup must not roll back trades).
