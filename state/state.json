@@ -3628,7 +3628,7 @@
   },
   "btc_trend_donchian_4h": {
     "active_trade": null,
-    "last_signal_bar": 1798041600,
+    "last_signal_bar": 1798056000,
     "ml": {
       "cal": {
         "a": 0.9956256646165541,
@@ -3790,7 +3790,7 @@
   },
   "btc_trend_ema_pullback_4h": {
     "active_trade": null,
-    "last_signal_bar": 1798041600,
+    "last_signal_bar": 1798056000,
     "ml": {
       "cal": {
         "a": 0.9919311330146644,
@@ -3968,7 +3968,7 @@
   },
   "eth_trend_donchian_4h": {
     "active_trade": null,
-    "last_signal_bar": 1798041600,
+    "last_signal_bar": 1798056000,
     "ml": {
       "cal": {
         "a": 0.9956113315398325,
@@ -4131,13 +4131,13 @@
   "eth_trend_ema_pullback_4h": {
     "active_trade": {
       "asset": "ETH",
-      "duration_sec": 4138,
+      "duration_sec": 21311,
       "entry": 1515.85,
       "exit_style": "bracket",
       "init_sl": 1479.7543364275227,
       "last_bar": 1798056000,
-      "live_pnl_leveraged": 2.42,
-      "live_pnl_pct": 0.242,
+      "live_pnl_leveraged": 9.73,
+      "live_pnl_pct": 0.973,
       "ml_snap": {
         "_pred": {
           "experts": {
@@ -4351,7 +4351,7 @@
   },
   "rsi2_bracket_eth": {
     "active_trade": null,
-    "last_signal_bar": 1798041600,
+    "last_signal_bar": 1798056000,
     "ml": {
       "cal": {
         "a": 0.9565133825914676,
@@ -4593,7 +4593,7 @@
   },
   "stoch_bracket_eth": {
     "active_trade": null,
-    "last_signal_bar": 1798041600,
+    "last_signal_bar": 1798056000,
     "ml": {
       "cal": {
         "a": 0.996606067669411,
@@ -4835,7 +4835,7 @@
   },
   "vwap_bracket_eth": {
     "active_trade": null,
-    "last_signal_bar": 1798041600,
+    "last_signal_bar": 1798056000,
     "ml": {
       "cal": {
         "a": 1.007637982477362,
@@ -5073,7 +5073,7 @@
   },
   "vwap_revert_eth": {
     "active_trade": null,
-    "last_signal_bar": 1798041600,
+    "last_signal_bar": 1798056000,
     "ml": {
       "cal": {
         "a": 0.9875894435755619,
@@ -5311,7 +5311,7 @@
   },
   "zscore_revert_btc": {
     "active_trade": null,
-    "last_signal_bar": 1798041600,
+    "last_signal_bar": 1798056000,
     "ml": {
       "cal": {
         "a": 0.9605140532342071,
